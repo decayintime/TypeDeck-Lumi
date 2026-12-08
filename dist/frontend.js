@@ -1,5 +1,5 @@
 // TypeDeck Lumi — Lumiverse Spindle Frontend Module
-// Author: decayintime (https://github.com/decayintime/typedeck-lumi)
+// Author: decayintime (https://github.com/decayintime/TypeDeck-Lumi)
 
 const RAIL_ID = 'tdl-rail-root';
 const STYLE_ID = 'tdl-glass-styles';
@@ -1433,14 +1433,47 @@ export function setup(ctx) {
     setTimeout(scan, 320);
   }
 
+  function clickNativePresetToolbarButton() {
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"], a'));
+    let fallbackBtn = null;
+    for (const btn of buttons) {
+      if (rootEl && rootEl.contains(btn)) continue;
+      if (btn.closest(`#${EXPAND_ID}`)) continue;
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+
+      const label = [
+        btn.getAttribute('aria-label') || '',
+        btn.getAttribute('title') || '',
+        btn.getAttribute('data-testid') || '',
+        btn.getAttribute('data-tooltip') || '',
+      ].join(' ').toLowerCase();
+
+      if (/\b(loom|presets?|prompt\s*manager|sampler|generation\s*settings)\b/.test(label)) {
+        btn.click();
+        return true;
+      }
+      if (!fallbackBtn && /preset|loom|sliders/.test(label)) {
+        fallbackBtn = btn;
+      }
+    }
+    if (fallbackBtn) {
+      fallbackBtn.click();
+      return true;
+    }
+    return false;
+  }
+
   async function openNativeLoomDrawer(blockId = null, blockName = null) {
     let openedDirect = false;
+
+    // 1. Try Lumiverse Spindle host surfaces (drawer_tab prioritized)
     try {
       const surfaces = ctx.host?.surfaces;
       if (surfaces?.list && surfaces?.invoke) {
         const all = surfaces.list(['drawer_tab', 'settings_tab', 'command', 'route']) || [];
         const match =
-          all.find(t => t.kind === 'drawer_tab' && /^(loom|presets?)$/i.test(String(t.id || ''))) ||
+          all.find(t => t.kind === 'drawer_tab' && /^(loom|presets?|prompts?)$/i.test(String(t.id || ''))) ||
           all.find(t => {
             const hay = `${t.id || ''} ${t.label || ''} ${t.description || ''} ${(t.keywords || []).join(' ')}`.toLowerCase();
             return t.kind === 'drawer_tab' && (hay.includes('preset') || hay.includes('loom') || hay.includes('prompt'));
@@ -1450,15 +1483,22 @@ export function setup(ctx) {
             return hay.includes('preset') || hay.includes('loom');
           });
         if (match?.id && match?.kind) {
-          await surfaces.invoke({ kind: match.kind, id: match.id });
-          openedDirect = true;
+          const res = await surfaces.invoke({ kind: match.kind, id: match.id });
+          if (res !== false && res?.ok !== false) openedDirect = true;
         }
       }
     } catch {}
 
+    // 2. Try native DOM toolbar button fallback (clicks Lumiverse's own Preset/Loom icon)
+    if (!openedDirect) {
+      openedDirect = clickNativePresetToolbarButton();
+    }
+
+    // 3. Backend spindle.ui.openDrawerTab fallback
     if (!openedDirect) {
       ctx.sendToBackend({ type: 'open_preset_editor', blockId, blockName });
     }
+
     if (blockId || blockName) locateBlockInPresetDrawer(blockId, blockName);
   }
 
@@ -1859,7 +1899,7 @@ export function setup(ctx) {
           </div>
         ` : ''}
 
-        <div class="tdl-credit">TypeDeck Lumi · <a href="https://github.com/decayintime/typedeck-lumi" target="_blank" rel="noopener noreferrer">by decayintime ↗</a></div>
+        <div class="tdl-credit">TypeDeck Lumi · <a href="https://github.com/decayintime/TypeDeck-Lumi" target="_blank" rel="noopener noreferrer">by decayintime ↗</a></div>
       </div>
     `;
 
