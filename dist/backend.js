@@ -1,3 +1,4 @@
+
 // TypeDeck Lumi — Lumiverse Spindle Backend Worker
 // Author: decayintime (https://github.com/decayintime/typedeck-lumi)
 
@@ -32,6 +33,28 @@ const SIM_STOPWORDS = new Set([
   'than', 'then', 'also', 'just', 'like', 'make', 'use', 'using', 'char', 'user',
 ]);
 
+const MAX_CTX_KEYS = [
+  'max_context',
+  'openai_max_context',
+  'context_size',
+  'context_length',
+  'maxContext',
+  'contextSize',
+  'contextLength',
+  'context_limit',
+  'max_context_tokens',
+  'n_ctx',
+];
+
+const MAX_RESP_KEYS = [
+  'max_tokens',
+  'openai_max_tokens',
+  'max_response_tokens',
+  'maxTokens',
+  'max_length',
+  'response_length',
+];
+
 function getDefaultConfig() {
   return {
     ttlMinutes: 5,
@@ -45,7 +68,6 @@ function getDefaultConfig() {
   };
 }
 
-// Per-user runtime state (supports both user-scoped and operator-scoped installs)
 const userStates = new Map();
 
 function getUserState(userId = '__default__') {
@@ -62,6 +84,7 @@ function getUserState(userId = '__default__') {
       duplicates: [],
       flaggedBlockIds: {},
       lastActivityAt: null,
+      lastInterceptorMaxCtx: null,
       telemetry: {
         startedAt: 0,
         firstTokenAt: 0,
@@ -141,6 +164,56 @@ function normalizeMessages(messages) {
   });
 }
 
+function pickNumberFromContainers(containers, keys) {
+  for (const container of containers) {
+    if (!container || typeof container !== 'object') continue;
+    for (const k of keys) {
+      const v = container[k];
+      if (v !== undefined && v !== null && v !== '') {
+        const num = Number(v);
+        if (!Number.isNaN(num) && Number.isFinite(num)) {
+          return { value: num, key: k, container };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractPresetSampler(preset, fallbackMaxCtx = null) {
+  const containers = [
+    preset?.parameters,
+    preset?.settings,
+    preset?.generation_settings,
+    preset?.prompts,
+    preset,
+  ].filter(Boolean);
+
+  const ctxHit = pickNumberFromContainers(containers, MAX_CTX_KEYS);
+  const respHit = pickNumberFromContainers(containers, MAX_RESP_KEYS);
+  const tempHit = pickNumberFromContainers(containers, ['temperature', 'temp']);
+  const topPHit = pickNumberFromContainers(containers, ['top_p', 'topP']);
+  const minPHit = pickNumberFromContainers(containers, ['min_p', 'minP']);
+  const freqHit = pickNumberFromContainers(containers, ['frequency_penalty', 'freq_penalty']);
+  const presHit = pickNumberFromContainers(containers, ['presence_penalty', 'pres_penalty']);
+
+  const maxContext = (ctxHit && ctxHit.value > 0)
+    ? ctxHit.value
+    : (fallbackMaxCtx && fallbackMaxCtx > 0 ? fallbackMaxCtx : 32768);
+
+  return {
+    max_context: maxContext,
+    max_context_key: ctxHit?.key || 'max_context',
+    max_tokens: respHit && respHit.value > 0 ? respHit.value : 2048,
+    max_tokens_key: respHit?.key || 'max_tokens',
+    temperature: tempHit ? tempHit.value : 1.0,
+    top_p: topPHit ? topPHit.value : null,
+    min_p: minPHit ? minPHit.value : null,
+    frequency_penalty: freqHit ? freqHit.value : null,
+    presence_penalty: presHit ? presHit.value : null,
+  };
+}
+
 function buildDiffSnippet(beforeStr, afterStr) {
   const a = String(beforeStr || '');
   const b = String(afterStr || '');
@@ -176,7 +249,7 @@ function buildFixAdvice(status, breakIdx, breakRole, diff) {
   if (status === 'rolling') {
     return [
       'Chat history exceeded your context cap, pushing older messages off the top and invalidating chat cache.',
-      'Fix: Raise Context Size or summarize/trim older messages so the prefix stays stable.',
+      'Fix: Raise Context Size in Quick Preset or summarize/trim older messages so the prefix stays stable.',
     ];
   }
   if (hasClock) {
@@ -369,7 +442,6 @@ function analyzePresetBlocks(preset) {
     }
   }
 
-  // Also flag early blocks containing dynamic clock/random macros as cache-breakers
   for (let i = 0; i < Math.min(8, blocks.length); i++) {
     const b = blocks[i];
     if (!b.enabled) continue;
@@ -380,6 +452,32 @@ function analyzePresetBlocks(preset) {
 
   duplicates.sort((x, y) => y.pct - x.pct);
   return { blocks, duplicates: duplicates.slice(0, 12), flaggedBlockIds };
+}
+
+function matchSentBlockToPreset(sentContent, presetBlocks) {
+  const normSent = String(sentContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (normSent.length < 10) return null;
+
+  for (const pb of presetBlocks) {
+    const raw = String(pb.content || '').trim();
+    if (raw.length < 10) continue;
+
+    // Match static chunks between {{macros}}
+    const staticParts = raw
+      .split(/\{\{[^}]+\}\}/g)
+      .map(s => s.replace(/\s+/g, ' ').trim().toLowerCase())
+      .filter(s => s.length >= 16);
+
+    if (staticParts.some(part => normSent.includes(part.slice(0, 64)))) {
+      return pb;
+    }
+
+    const normPb = raw.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (normPb.length >= 16 && (normSent.includes(normPb.slice(0, 64)) || normPb.includes(normSent.slice(0, 64)))) {
+      return pb;
+    }
+  }
+  return null;
 }
 
 async function getActivePresetSafe(chatId, userId) {
@@ -410,7 +508,25 @@ async function listPresetsSafe(userId) {
   }
 }
 
-function buildContextBreakdown(preset, currPrompt, maxContext) {
+async function estimateChatHistoryTokensSafe(chatId, userId) {
+  if (!chatId || !spindle.chats) return 0;
+  try {
+    let msgs = null;
+    if (typeof spindle.chats.getMessages === 'function') {
+      const res = await spindle.chats.getMessages(chatId, userId ? { userId } : undefined);
+      msgs = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : null;
+    } else if (typeof spindle.chats.get === 'function') {
+      const chat = await spindle.chats.get(chatId, userId ? { userId } : undefined);
+      msgs = Array.isArray(chat?.messages) ? chat.messages : null;
+    }
+    if (!msgs) return 0;
+    return msgs.reduce((sum, m) => sum + estimateTokens(flattenContent(m?.content ?? m?.mes ?? '')), 0);
+  } catch {
+    return 0;
+  }
+}
+
+function buildContextBreakdown(preset, currPrompt, maxContext, fallbackChatTokens = 0) {
   const max = Math.max(1024, Number(maxContext) || 32768);
   const blocks = currPrompt || [];
   let systemTokens = 0;
@@ -430,21 +546,22 @@ function buildContextBreakdown(preset, currPrompt, maxContext) {
         .reduce((s, b) => s + estimateTokens(b.content || ''), 0)
     : 0;
 
-  // Split system tokens into Preset vs Card/WI estimate if prompt is captured
-  const presetEst = blocks.length ? Math.min(systemTokens, presetBlockTokens) : presetBlockTokens;
-  const worldAndCardEst = blocks.length ? Math.max(0, systemTokens - presetEst) : 0;
-  const totalUsed = blocks.length ? systemTokens + chatTokens : presetEst;
+  const isExact = blocks.length > 0;
+  const presetEst = isExact ? Math.min(systemTokens, presetBlockTokens) : presetBlockTokens;
+  const worldAndCardEst = isExact ? Math.max(0, systemTokens - presetEst) : 0;
+  const finalChatTokens = isExact ? chatTokens : fallbackChatTokens;
+  const totalUsed = isExact ? systemTokens + chatTokens : presetEst + finalChatTokens;
   const freeTokens = Math.max(0, max - totalUsed);
 
   return {
     max,
     totalUsed,
     freeTokens,
-    isExact: blocks.length > 0,
+    isExact,
     segments: [
       { id: 'preset', label: 'Preset Blocks', tokens: presetEst, color: '#60a5fa' },
       { id: 'world', label: 'Card / Persona / WI', tokens: worldAndCardEst, color: '#c084fc' },
-      { id: 'chat', label: 'Chat History', tokens: chatTokens, color: '#fb923c' },
+      { id: 'chat', label: 'Chat History', tokens: finalChatTokens, color: '#fb923c' },
     ],
   };
 }
@@ -455,26 +572,41 @@ async function buildFullSnapshot(userId, chatIdOverride = null) {
   const chatId = chatIdOverride || st.activeChatId || null;
   if (chatId) st.activeChatId = chatId;
 
-  const [preset, presetsList] = await Promise.all([
+  const [preset, presetsList, fallbackChatTok] = await Promise.all([
     getActivePresetSafe(chatId, userId),
     listPresetsSafe(userId),
+    st.currPrompt?.length ? Promise.resolve(0) : estimateChatHistoryTokensSafe(chatId, userId),
   ]);
 
-  const params = preset?.parameters || {};
-  const maxContext =
-    Number(params.max_context || params.context_length || preset?.prompts?.max_context || 32768) || 32768;
-
+  const sampler = extractPresetSampler(preset, st.lastInterceptorMaxCtx);
   const { blocks, duplicates, flaggedBlockIds } = analyzePresetBlocks(preset);
+
   st.duplicates = duplicates;
   st.flaggedBlockIds = flaggedBlockIds;
-  st.breakdown = buildContextBreakdown(preset, st.currPrompt, maxContext);
+  st.breakdown = buildContextBreakdown(preset, st.currPrompt, sampler.max_context, fallbackChatTok);
 
-  const sampler = {
-    temperature: params.temperature !== undefined ? Number(params.temperature) : 1.0,
-    max_tokens: params.max_tokens !== undefined ? Number(params.max_tokens) : (params.max_response_tokens !== undefined ? Number(params.max_response_tokens) : 2048),
-    top_p: params.top_p !== undefined ? Number(params.top_p) : null,
-    min_p: params.min_p !== undefined ? Number(params.min_p) : null,
-  };
+  const sentBlocks = (st.currPrompt || []).map(b => {
+    const matched = b.role === 'system' ? matchSentBlockToPreset(b.content, blocks) : null;
+    return {
+      index: b.index,
+      role: b.role,
+      tokens: b.tokens,
+      preview: b.content.replace(/\s+/g, ' ').trim().slice(0, 88) || '(empty)',
+      matchedBlockId: matched ? matched.id : null,
+      matchedBlockName: matched ? matched.name : null,
+    };
+  });
+
+  // Attach matched preset block to breakpoint analysis if applicable
+  let enrichedAnalysis = st.analysis;
+  if (enrichedAnalysis && enrichedAnalysis.breakIdx >= 0 && sentBlocks[enrichedAnalysis.breakIdx]) {
+    const sb = sentBlocks[enrichedAnalysis.breakIdx];
+    enrichedAnalysis = {
+      ...enrichedAnalysis,
+      matchedBlockId: sb.matchedBlockId,
+      matchedBlockName: sb.matchedBlockName,
+    };
+  }
 
   return {
     type: 'state_snapshot',
@@ -494,13 +626,8 @@ async function buildFullSnapshot(userId, chatIdOverride = null) {
     })),
     duplicates,
     breakdown: st.breakdown,
-    analysis: st.analysis,
-    sentBlocks: (st.currPrompt || []).map(b => ({
-      index: b.index,
-      role: b.role,
-      tokens: b.tokens,
-      preview: b.content.replace(/\s+/g, ' ').trim().slice(0, 88) || '(empty)',
-    })),
+    analysis: enrichedAnalysis,
+    sentBlocks,
     lastActivityAt: st.lastActivityAt,
     telemetry: st.telemetry,
   };
@@ -523,10 +650,18 @@ spindle.registerInterceptor(async (messages, context) => {
   const cfg = await loadUserConfig(userId);
   if (chatId) st.activeChatId = chatId;
 
+  // Capture live max context from interceptor context if provided by Lumiverse
+  const ctxCap = pickNumberFromContainers(
+    [context, context?.preset?.parameters, context?.preset, context?.parameters, context?.connection],
+    MAX_CTX_KEYS
+  );
+  if (ctxCap && ctxCap.value > 0) {
+    st.lastInterceptorMaxCtx = ctxCap.value;
+  }
+
   const nextMessages = Array.isArray(messages) ? [...messages] : [];
   const breakdownEntries = [];
 
-  // 1. Optional persistent Anti-Slop Prose Guardrail (placed near end to keep prefix cached)
   if (cfg.antiSlopEnabled && cfg.antiSlopPrompt.trim()) {
     const idx = nextMessages.length;
     nextMessages.push({
@@ -536,8 +671,12 @@ spindle.registerInterceptor(async (messages, context) => {
     breakdownEntries.push({ messageIndex: idx, name: 'TypeDeck: Anti-Slop Guardrail' });
   }
 
-  // 2. Optional One-Turn Ephemeral Director Nudge (injected once, then auto-cleared)
-  const isNormalGen = !context?.generationType || context.generationType === 'normal' || context.generationType === 'continue' || context.generationType === 'regenerate';
+  const isNormalGen =
+    !context?.generationType ||
+    context.generationType === 'normal' ||
+    context.generationType === 'continue' ||
+    context.generationType === 'regenerate';
+
   if (isNormalGen && st.ephemeralNudge && st.ephemeralNudge.trim()) {
     const nudgeText = st.ephemeralNudge.trim();
     const idx = nextMessages.length;
@@ -549,21 +688,19 @@ spindle.registerInterceptor(async (messages, context) => {
     st.ephemeralNudge = '';
   }
 
-  // 3. Capture & analyze prefix cache stability
   const normalized = normalizeMessages(nextMessages);
   st.prevPrompt = st.currPrompt;
   st.currPrompt = normalized;
   st.analysis = analyzeCache(st.prevPrompt, st.currPrompt);
   st.lastActivityAt = Date.now();
 
-  // Push updated analyzer & cleared nudge state to frontend asynchronously
   setTimeout(() => pushSnapshot(userId, chatId), 50);
 
   return {
     messages: nextMessages,
     breakdown: breakdownEntries.length ? breakdownEntries : undefined,
   };
-}, 190); // Late priority so it runs after prompt assembly & World Info
+}, 190);
 
 // === Live Turn Telemetry (TTFT & Tokens/sec) ===
 try {
@@ -625,7 +762,6 @@ spindle.onFrontendMessage(async (payload, userId) => {
           st.analysis = null;
         }
         const cfg = await loadUserConfig(userId);
-        // Apply per-chat saved temperature if enabled
         if (cfg.perChatTempEnabled && newChatId && typeof cfg.chatTemps[newChatId] === 'number') {
           const preset = await getActivePresetSafe(newChatId, userId);
           if (preset?.id && spindle.presets?.update) {
@@ -679,14 +815,42 @@ spindle.onFrontendMessage(async (payload, userId) => {
           spindle.toast?.warning?.('No active preset found.', userId);
           return;
         }
-        const nextParams = { ...(preset.parameters || {}), ...(payload.params || {}) };
-        await spindle.presets.update(preset.id, { parameters: nextParams }, userId ? { userId } : undefined);
+        const currentSampler = extractPresetSampler(preset, st.lastInterceptorMaxCtx);
+        const incoming = payload.params || {};
+        const nextParams = { ...(preset.parameters || {}) };
+        const topPatch = {};
 
-        // Save per-chat temperature if enabled
-        if (payload.params?.temperature !== undefined && st.activeChatId) {
+        for (const [k, v] of Object.entries(incoming)) {
+          if (k === 'max_context') {
+            const num = Math.max(1024, Number(v) || 32768);
+            nextParams.max_context = num;
+            if (currentSampler.max_context_key && currentSampler.max_context_key !== 'max_context') {
+              nextParams[currentSampler.max_context_key] = num;
+            }
+            if (preset.max_context !== undefined) topPatch.max_context = num;
+            if (preset.openai_max_context !== undefined) topPatch.openai_max_context = num;
+            st.lastInterceptorMaxCtx = num;
+          } else if (k === 'max_tokens') {
+            const num = Math.max(64, Number(v) || 2048);
+            nextParams.max_tokens = num;
+            if (currentSampler.max_tokens_key && currentSampler.max_tokens_key !== 'max_tokens') {
+              nextParams[currentSampler.max_tokens_key] = num;
+            }
+          } else {
+            nextParams[k] = v;
+          }
+        }
+
+        await spindle.presets.update(
+          preset.id,
+          { ...topPatch, parameters: nextParams },
+          userId ? { userId } : undefined
+        );
+
+        if (incoming.temperature !== undefined && st.activeChatId) {
           const cfg = await loadUserConfig(userId);
           if (cfg.perChatTempEnabled) {
-            cfg.chatTemps[st.activeChatId] = Number(payload.params.temperature);
+            cfg.chatTemps[st.activeChatId] = Number(incoming.temperature);
             await saveUserConfig(userId, { chatTemps: cfg.chatTemps });
           }
         }
@@ -732,6 +896,16 @@ spindle.onFrontendMessage(async (payload, userId) => {
       case 'open_preset_editor': {
         if (spindle.ui?.openDrawerTab) {
           await spindle.ui.openDrawerTab('presets', userId ? { userId } : undefined);
+        }
+        if (payload.blockName || payload.blockId) {
+          spindle.sendToFrontend(
+            {
+              type: 'locate_preset_block',
+              blockId: payload.blockId || null,
+              blockName: payload.blockName || null,
+            },
+            userId
+          );
         }
         break;
       }
