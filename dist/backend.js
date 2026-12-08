@@ -60,9 +60,11 @@ function getDefaultConfig() {
 }
 
 const userStates = new Map();
+let lastActiveUserId = null;
 
 function getUserState(userId = '__default__') {
-  const key = userId || '__default__';
+  const key = userId || lastActiveUserId || '__default__';
+  if (userId) lastActiveUserId = userId;
   if (!userStates.has(key)) {
     userStates.set(key, {
       config: null,
@@ -910,10 +912,14 @@ function extractFolderFromChar(c) {
   const candidates = [
     c?.folder_name,
     c?.folderName,
+    c?.category,
+    c?.group,
     typeof c?.folder === 'string' ? c.folder : c?.folder?.name,
     ext.folder,
     ext.folder_name,
     ext.folderName,
+    ext.category,
+    ext.group,
     ext.lumiverse?.folder,
     ext.lumiverse?.folder_name,
     ext.character_folder,
@@ -926,7 +932,7 @@ function extractFolderFromChar(c) {
 
 // === Prompt Interceptor: Ephemeral Nudge + Sticky OOC + Anti-Slop + Cache Analyzer ===
 spindle.registerInterceptor(async (messages, context) => {
-  const userId = context?.userId;
+  const userId = context?.userId || lastActiveUserId;
   const chatId = context?.chatId || null;
   const st = getUserState(userId);
   const cfg = await loadUserConfig(userId);
@@ -935,85 +941,22 @@ spindle.registerInterceptor(async (messages, context) => {
   if (context?.connectionId || context?.connection_id) {
     st.lastConnectionId = String(context.connectionId || context.connection_id);
   }
-
-  const ctxCap = findNumericDeep(
-    context,
-    /^(openai_)?(max_?context(_tokens)?|context_?(size|length|limit|window)|n_ctx)$/i,
-    1024,
-    10000000,
-    3
-  );
-  if (ctxCap && ctxCap.value > 0) {
-    st.lastInterceptorMaxCtx = ctxCap.value;
-  }
-
-  const nextMessages = Array.isArray(messages) ? [...messages] : [];
-  const breakdownEntries = [];
-
-  if (cfg.antiSlopEnabled) {
-    const slopText = composeAntiSlopText(cfg);
-    if (slopText) {
-      const idx = nextMessages.length;
-      nextMessages.push({
-        role: 'system',
-        content: slopText,
-      });
-      breakdownEntries.push({ messageIndex: idx, name: 'TypeDeck: Anti-Slop Shield' });
-    }
-  }
-
-  const stickyEntry = chatId ? cfg.stickyNudges?.[chatId] : null;
-  if (stickyEntry && stickyEntry.enabled && String(stickyEntry.text || '').trim()) {
-    const idx = nextMessages.length;
-    nextMessages.push({
-      role: 'system',
-      content: `[Persistent Director Note — apply throughout this chat]\n${stickyEntry.text.trim()}`,
-    });
-    breakdownEntries.push({ messageIndex: idx, name: 'TypeDeck: Sticky OOC' });
-  }
-
-  const isNormalGen =
-    !context?.generationType ||
-    context.generationType === 'normal' ||
-    context.generationType === 'continue' ||
-    context.generationType === 'regenerate';
-
-  if (isNormalGen && st.ephemeralNudge && st.ephemeralNudge.trim()) {
-    const nudgeText = st.ephemeralNudge.trim();
-    const idx = nextMessages.length;
-    nextMessages.push({
-      role: 'system',
-      content: `[Director Note — apply for this reply only]\n${nudgeText}`,
-    });
-    breakdownEntries.push({ messageIndex: idx, name: 'TypeDeck: One-Turn Nudge' });
-    st.ephemeralNudge = '';
-  }
-
-  const normalized = normalizeMessages(nextMessages);
-  st.prevPrompt = st.currPrompt;
-  st.currPrompt = normalized;
-  st.analysis = analyzeCache(st.prevPrompt, st.currPrompt);
-  st.lastActivityAt = Date.now();
-
-  setTimeout(() => pushSnapshot(userId, chatId, context?.presetId || null), 50);
-
-  return {
-    messages: nextMessages,
-    breakdown: breakdownEntries.length ? breakdownEntries : undefined,
-  };
-}, 190);
-
+  st.telemetry.startedAt = Date.now();
+  st.telemetry.firstTokenAt = 0;
+  st.telemetry.tokenCount = 0;
 // === Live Turn Telemetry (TTFT & Tokens/sec) ===
 try {
+  const resolveEventUser = (payload) => payload?.userId || payload?.user_id || lastActiveUserId || undefined;
+
   spindle.on('GENERATION_STARTED', (payload) => {
-    const st = getUserState(payload?.userId);
+    const st = getUserState(resolveEventUser(payload));
     st.telemetry.startedAt = Date.now();
     st.telemetry.firstTokenAt = 0;
     st.telemetry.tokenCount = 0;
   });
 
   spindle.on('STREAM_TOKEN_RECEIVED', (payload) => {
-    const st = getUserState(payload?.userId);
+    const st = getUserState(resolveEventUser(payload));
     if (!st.telemetry.startedAt) st.telemetry.startedAt = Date.now();
     if (!st.telemetry.firstTokenAt) {
       st.telemetry.firstTokenAt = Date.now();
@@ -1023,18 +966,27 @@ try {
   });
 
   spindle.on('GENERATION_ENDED', (payload) => {
-    const userId = payload?.userId;
+    const userId = resolveEventUser(payload);
     const st = getUserState(userId);
     const now = Date.now();
-    const genStart = st.telemetry.firstTokenAt || st.telemetry.startedAt;
+    if (!st.telemetry.firstTokenAt && st.telemetry.startedAt) {
+      st.telemetry.ttftMs = Math.max(1, now - st.telemetry.startedAt);
+    }
+    const genStart = st.telemetry.firstTokenAt || st.telemetry.startedAt || now;
     const elapsedSec = Math.max(0.05, (now - genStart) / 1000);
-    if (st.telemetry.tokenCount > 0) {
-      st.telemetry.tps = Math.round((st.telemetry.tokenCount / elapsedSec) * 10) / 10;
+    let tokCount = st.telemetry.tokenCount;
+    if (!tokCount) {
+      const txt = flattenContent(payload?.text ?? payload?.content ?? payload?.message?.content ?? '');
+      if (txt) tokCount = estimateTokens(txt);
+    }
+    if (tokCount > 0) {
+      st.telemetry.tps = Math.round((tokCount / elapsedSec) * 10) / 10;
     }
     if (st.telemetry.ttftMs != null) {
       st.telemetry.lastCacheHitGuess = st.telemetry.ttftMs < 2200 ? 'fast' : 'slow';
     }
     st.lastActivityAt = now;
+    spindle.sendToFrontend({ type: 'telemetry_update', telemetry: st.telemetry, lastActivityAt: st.lastActivityAt }, userId);
     pushSnapshot(userId, payload?.chatId || st.activeChatId);
   });
 } catch (err) {
