@@ -42,6 +42,7 @@ function getDefaultConfig() {
   return {
     ttlMinutes: 5,
     zenMode: false,
+    barColor: '', // '' = theme accent, or custom hex like '#e7e2d8'
     autocloseEnabled: true,
     perChatTempEnabled: false,
     chatTemps: {},
@@ -64,6 +65,7 @@ function getUserState(userId = '__default__') {
       config: null,
       activeChatId: null,
       hintPresetId: null,
+      lastConnectionId: null,
       ephemeralNudge: '',
       prevPrompt: null,
       currPrompt: null,
@@ -97,6 +99,7 @@ async function loadUserConfig(userId) {
       st.config = {
         ...base,
         ...parsed,
+        barColor: typeof parsed.barColor === 'string' ? parsed.barColor : '',
         chatTemps: parsed.chatTemps && typeof parsed.chatTemps === 'object' ? parsed.chatTemps : {},
         stickyNudges: parsed.stickyNudges && typeof parsed.stickyNudges === 'object' ? parsed.stickyNudges : {},
         customBannedWords: Array.isArray(parsed.customBannedWords) ? parsed.customBannedWords : [],
@@ -196,22 +199,32 @@ async function getActiveConnectionSafe(userId) {
   try {
     if (!spindle.connections?.list) return null;
     let list = null;
-    try {
-      list = await spindle.connections.list();
-    } catch {
-      if (userId) list = await spindle.connections.list(userId);
+    const attempts = [
+      () => (userId ? spindle.connections.list({ userId }) : spindle.connections.list()),
+      () => spindle.connections.list(),
+      () => (userId ? spindle.connections.list(userId) : null),
+    ];
+    for (const fn of attempts) {
+      try {
+        const res = await fn();
+        const arr = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        if (arr.length) {
+          list = arr;
+          break;
+        }
+      } catch {}
     }
-    const arr = Array.isArray(list) ? list : Array.isArray(list?.data) ? list.data : [];
-    const active = arr.find(c => c && (c.active || c.is_active || c.is_default)) || arr[0] || null;
+    if (!list || !list.length) return null;
+    const active = list.find(c => c && (c.active || c.is_active || c.is_default)) || list[0] || null;
     if (active?.id && spindle.connections?.get) {
       try {
-        const full = await spindle.connections.get(active.id);
+        const full = await spindle.connections.get(active.id, userId ? { userId } : undefined);
         if (full) return full;
       } catch {
-        if (userId) {
-          const full = await spindle.connections.get(active.id, userId);
+        try {
+          const full = await spindle.connections.get(active.id);
           if (full) return full;
-        }
+        } catch {}
       }
     }
     return active;
@@ -511,7 +524,15 @@ function analyzePresetBlocks(rawBlocks, blockStates = {}) {
 
 function matchSentBlockToPreset(sentContent, presetBlocks) {
   const normSent = String(sentContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  if (normSent.length < 10) return null;
+  if (normSent.length < 8) return null;
+
+  // Check XML tag header match first (e.g. <prose_rules>, <npc_voice>, <pacing>)
+  const tagMatch = normSent.match(/^<([a-z0-9_-]{3,40})>/);
+  if (tagMatch) {
+    const tagToken = `<${tagMatch[1]}>`;
+    const byTag = presetBlocks.find(pb => String(pb.content || '').toLowerCase().includes(tagToken));
+    if (byTag) return byTag;
+  }
 
   for (const pb of presetBlocks) {
     const raw = String(pb.content || '').trim();
@@ -520,14 +541,14 @@ function matchSentBlockToPreset(sentContent, presetBlocks) {
     const staticParts = raw
       .split(/\{\{[^}]+\}\}/g)
       .map(s => s.replace(/\s+/g, ' ').trim().toLowerCase())
-      .filter(s => s.length >= 16);
+      .filter(s => s.length >= 14);
 
-    if (staticParts.some(part => normSent.includes(part.slice(0, 64)))) {
+    if (staticParts.some(part => normSent.includes(part.slice(0, 56)))) {
       return pb;
     }
 
     const normPb = raw.replace(/\s+/g, ' ').trim().toLowerCase();
-    if (normPb.length >= 16 && (normSent.includes(normPb.slice(0, 64)) || normPb.includes(normSent.slice(0, 64)))) {
+    if (normPb.length >= 14 && (normSent.includes(normPb.slice(0, 56)) || normPb.includes(normSent.slice(0, 56)))) {
       return pb;
     }
   }
@@ -748,6 +769,10 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
     getDrawerTabsSafe(userId),
   ]);
 
+  if (activeConn?.id && !st.lastConnectionId) {
+    st.lastConnectionId = String(activeConn.id);
+  }
+
   let rawBlocks = Array.isArray(preset?.prompt_order) ? preset.prompt_order : [];
   if (!rawBlocks.length && preset?.id) {
     rawBlocks = await safePresetBlocksList(preset.id, userId);
@@ -768,6 +793,7 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
       role: b.role,
       tokens: b.tokens,
       preview: b.content.replace(/\s+/g, ' ').trim().slice(0, 88) || '(empty)',
+      fullPreview: b.content.slice(0, 1200),
       matchedBlockId: matched ? matched.id : null,
       matchedBlockName: matched ? matched.name : null,
     };
@@ -817,6 +843,7 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
     sentBlocks,
     debugInfo: {
       activeSource,
+      connId: st.lastConnectionId || activeConn?.id || 'none',
       ctxHit: sampler.max_context_hit ? `${sampler.max_context_hit.section}.${sampler.max_context_hit.path.join('.')}` : 'fallback',
       paramKeys: preset?.parameters ? Object.keys(preset.parameters).slice(0, 12) : [],
       drawerTabIds: drawerTabs.map(t => t.id).slice(0, 12),
@@ -853,6 +880,25 @@ function composeAntiSlopText(cfg) {
   return parts.join('\n').trim();
 }
 
+function extractFolderFromChar(c) {
+  const ext = c?.extensions || {};
+  const candidates = [
+    c?.folder_name,
+    c?.folderName,
+    typeof c?.folder === 'string' ? c.folder : c?.folder?.name,
+    ext.folder,
+    ext.folder_name,
+    ext.folderName,
+    ext.lumiverse?.folder,
+    ext.lumiverse?.folder_name,
+    ext.character_folder,
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return '';
+}
+
 // === Prompt Interceptor: Ephemeral Nudge + Sticky OOC + Anti-Slop + Cache Analyzer ===
 spindle.registerInterceptor(async (messages, context) => {
   const userId = context?.userId;
@@ -861,6 +907,9 @@ spindle.registerInterceptor(async (messages, context) => {
   const cfg = await loadUserConfig(userId);
   if (chatId) st.activeChatId = chatId;
   if (context?.presetId) st.hintPresetId = context.presetId;
+  if (context?.connectionId || context?.connection_id) {
+    st.lastConnectionId = String(context.connectionId || context.connection_id);
+  }
 
   const ctxCap = findNumericDeep(
     context,
@@ -976,6 +1025,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
     switch (payload.type) {
       case 'init':
       case 'get_state': {
+        if (payload.connectionId) st.lastConnectionId = String(payload.connectionId);
         await pushSnapshot(userId, payload.chatId || null, payload.activePresetId || null);
         break;
       }
@@ -989,6 +1039,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
           st.analysis = null;
         }
         if (payload.activePresetId) st.hintPresetId = payload.activePresetId;
+        if (payload.connectionId) st.lastConnectionId = String(payload.connectionId);
         const cfg = await loadUserConfig(userId);
         if (cfg.perChatTempEnabled && newChatId && typeof cfg.chatTemps[newChatId] === 'number') {
           const { preset } = await getActivePresetWithStates(newChatId, userId, st.hintPresetId);
@@ -1025,22 +1076,33 @@ spindle.onFrontendMessage(async (payload, userId) => {
           spindle.sendToFrontend({ type: 'warm_done', ok: false }, userId);
           return;
         }
+
+        const activeConn = await getActiveConnectionSafe(userId);
+        const connId = String(payload.connectionId || st.lastConnectionId || activeConn?.id || '').trim() || undefined;
+
         const warmMessages = st.currPrompt.map(b => ({ role: b.role, content: b.content }));
         warmMessages.push({ role: 'user', content: '.' });
-        const warmOpts = {
+
+        const baseOpts = {
           messages: warmMessages,
           parameters: { max_tokens: 1 },
-          ...(userId ? { userId } : {}),
+          reasoning: { source: 'off' },
+          ...(connId ? { connection_id: connId } : {}),
         };
+
         try {
-          await spindle.generate.quiet(warmOpts);
+          await spindle.generate.quiet({ ...baseOpts, ...(userId ? { userId } : {}) });
         } catch (err) {
-          if (userId && /userId/i.test(String(err?.message || ''))) {
-            await spindle.generate.quiet({ messages: warmMessages, parameters: { max_tokens: 1 } }, userId);
+          const msg = String(err?.message || '');
+          if (userId && /userId/i.test(msg)) {
+            await spindle.generate.quiet(baseOpts, userId);
+          } else if (connId && spindle.generate?.raw) {
+            await spindle.generate.raw({ ...baseOpts, ...(userId ? { userId } : {}) });
           } else {
             throw err;
           }
         }
+
         st.lastActivityAt = Date.now();
         spindle.toast?.success?.('Prompt cache warmed (1-token ping).', userId);
         spindle.sendToFrontend({ type: 'warm_done', ok: true, lastActivityAt: st.lastActivityAt }, userId);
@@ -1144,47 +1206,34 @@ spindle.onFrontendMessage(async (payload, userId) => {
       case 'list_characters': {
         const cfg = await loadUserConfig(userId);
         const favSet = new Set(cfg.favoriteCharIds || []);
-        let res = null;
-        try {
-          res = await spindle.characters.list({ limit: 300, offset: 0, ...(userId ? { userId } : {}) });
-        } catch {
-          res = await spindle.characters.list({ limit: 300, offset: 0 });
+        const rawChars = [];
+        let offset = 0;
+        const pageSize = 200;
+
+        for (let page = 0; page < 5; page++) {
+          let res = null;
+          try {
+            res = await spindle.characters.list({ limit: pageSize, offset, ...(userId ? { userId } : {}) });
+          } catch {
+            res = await spindle.characters.list({ limit: pageSize, offset });
+          }
+          const batch = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+          rawChars.push(...batch);
+          const total = typeof res?.total === 'number' ? res.total : batch.length;
+          offset += batch.length;
+          if (!batch.length || rawChars.length >= total) break;
         }
 
-        const folderMap = new Map();
-        try {
-          const fApi = spindle.folders?.list || spindle.characters?.listFolders;
-          if (typeof fApi === 'function') {
-            let fRes = null;
-            try {
-              fRes = await fApi({ ...(userId ? { userId } : {}) });
-            } catch {
-              fRes = await fApi();
-            }
-            const fArr = Array.isArray(fRes?.data) ? fRes.data : Array.isArray(fRes) ? fRes : [];
-            for (const f of fArr) {
-              if (f && f.id) folderMap.set(String(f.id), String(f.name || f.title || 'Folder'));
-            }
-          }
-        } catch {}
-
-        const rawChars = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
         const list = rawChars.map(c => {
           const id = String(c.id);
-          const fId = c.folder_id || c.folderId || null;
-          const folderName =
-            c.folder_name ||
-            c.folderName ||
-            (typeof c.folder === 'string' ? c.folder : c.folder?.name) ||
-            (fId && folderMap.get(String(fId))) ||
-            'Uncategorized';
-          const nativeFav = Boolean(c.is_favorite || c.isFavorite || c.favorite || c.favorited);
+          const extFolder = extractFolderFromChar(c);
+          const nativeFav = Boolean(c.is_favorite || c.isFavorite || c.favorite || c.favorited || c.extensions?.favorite);
           return {
             id,
             name: c.name || 'Unnamed',
-            tags: Array.isArray(c.tags) ? c.tags.slice(0, 3) : [],
+            tags: Array.isArray(c.tags) ? c.tags : [],
             creator: c.creator || '',
-            folder: String(folderName || 'Uncategorized').trim() || 'Uncategorized',
+            folder: extFolder || 'Uncategorized',
             isFavorite: nativeFav || favSet.has(id),
             avatarUrl: c.avatar_url || `/api/v1/characters/${encodeURIComponent(id)}/avatar`,
           };
