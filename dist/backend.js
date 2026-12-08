@@ -3,6 +3,9 @@
 
 const CONFIG_FILE = 'typedeck_lumi_config.json';
 
+const LIGHT_ANTISLOP_PROMPT = `[Anti-Slop Prose Guardrail (Light) — keep writing fresh and natural:]
+- Avoid overused AI prose clichés: "smell of ozone", "breath hitched", "heart skipped a beat", "shiver down the spine", "smile didn't reach his/her eyes", "ghost of a smile", and formulaic "not X, but Y" contrasts.`;
+
 const DEFAULT_ANTISLOP_PROMPT = `[Anti-Slop Prose Guardrail — keep writing fresh, grounded, and natural:]
 - Avoid overused AI prose clichés and stock metaphors: "smell of ozone", "white knuckles", "breath hitched", "heart skipped a beat", "shiver down the spine", "smile didn't reach his/her eyes", "ghost of a smile", "air thickened", "silence stretched/hung", "jaw ticked/clenched", "something shifted inside", "it wasn't a question", and formulaic "not X, but Y" contrasts.
 - Avoid repetitive stock body-language and melodramatic dialogue tags (growled, purred, husky/hoarse whisper, eyes darkened, predatory, dangerously low/close, towering, claiming, ministrations). Ground reactions in specific, original physical details and natural subtext instead.`;
@@ -11,16 +14,19 @@ const DEFAULT_NUDGE_TEMPLATES = [
   {
     id: 'tpl_slow',
     name: 'Slow Down & Body Language',
+    folder: 'Pacing',
     text: 'Slow the pacing of this scene down. Focus on grounded physical details, subtle body language, and natural subtext.',
   },
   {
     id: 'tpl_advance',
     name: 'Advance Scene',
+    folder: 'Pacing',
     text: 'Move the scene forward with a concrete action, environmental beat, or conversational shift rather than stalling.',
   },
   {
     id: 'tpl_concise',
     name: 'Keep It Punchy',
+    folder: 'Prose',
     text: 'Keep this reply concise, focused, and natural—avoid purple prose or repeating beats from the previous turn.',
   },
 ];
@@ -40,7 +46,11 @@ function getDefaultConfig() {
     perChatTempEnabled: false,
     chatTemps: {},
     antiSlopEnabled: false,
+    antiSlopStrength: 'strict', // 'light' | 'strict' | 'custom'
     antiSlopPrompt: DEFAULT_ANTISLOP_PROMPT,
+    customBannedWords: [],
+    stickyNudges: {}, // { [chatId]: { enabled: boolean, text: string } }
+    favoriteCharIds: [],
     nudgeTemplates: [...DEFAULT_NUDGE_TEMPLATES],
   };
 }
@@ -88,7 +98,12 @@ async function loadUserConfig(userId) {
         ...base,
         ...parsed,
         chatTemps: parsed.chatTemps && typeof parsed.chatTemps === 'object' ? parsed.chatTemps : {},
-        nudgeTemplates: Array.isArray(parsed.nudgeTemplates) ? parsed.nudgeTemplates : [...DEFAULT_NUDGE_TEMPLATES],
+        stickyNudges: parsed.stickyNudges && typeof parsed.stickyNudges === 'object' ? parsed.stickyNudges : {},
+        customBannedWords: Array.isArray(parsed.customBannedWords) ? parsed.customBannedWords : [],
+        favoriteCharIds: Array.isArray(parsed.favoriteCharIds) ? parsed.favoriteCharIds : [],
+        nudgeTemplates: Array.isArray(parsed.nudgeTemplates)
+          ? parsed.nudgeTemplates.map(t => ({ ...t, folder: (t.folder || 'General').trim() || 'General' }))
+          : [...DEFAULT_NUDGE_TEMPLATES],
       };
       return st.config;
     }
@@ -774,44 +789,31 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
     chatId,
     config: cfg,
     ephemeralNudge: st.ephemeralNudge,
-    activePreset: preset ? { id: preset.id, name: preset.name || 'Active Preset' } : null,
-    presets: presetsList,
-    sampler,
-    blocks: blocks.map(b => ({
-      id: b.id,
-      name: b.name,
-      role: b.role,
-      enabled: b.enabled,
-      tokens: b.tokens,
-      flag: flaggedBlockIds[b.id] || null,
-    })),
-    duplicates,
-    breakdown: st.breakdown,
-    analysis: enrichedAnalysis,
-    sentBlocks,
-    lastActivityAt: st.lastActivityAt,
-    telemetry: st.telemetry,
-    debugInfo: {
-      activeSource,
-      presetName: preset?.name || null,
-      paramKeys: preset?.parameters ? Object.keys(preset.parameters).slice(0, 20) : [],
-      promptKeys: preset?.prompts ? Object.keys(preset.prompts).slice(0, 20) : [],
-      ctxHit: sampler.max_context_hit,
-      drawerTabIds: drawerTabs.map(t => t.id),
-    },
-  };
-}
+function composeAntiSlopText(cfg) {
+  const strength = cfg.antiSlopStrength || 'strict';
+  const parts = [];
 
-async function pushSnapshot(userId, chatIdOverride = null, presetIdOverride = null) {
-  try {
-    const snap = await buildFullSnapshot(userId, chatIdOverride, presetIdOverride);
-    spindle.sendToFrontend(snap, userId);
-  } catch (err) {
-    spindle.log?.warn?.('[TypeDeck Lumi] Snapshot error:', err?.message || err);
+  if (strength === 'light') {
+    parts.push(LIGHT_ANTISLOP_PROMPT);
+  } else if (strength === 'strict') {
+    parts.push((cfg.antiSlopPrompt || DEFAULT_ANTISLOP_PROMPT).trim());
+  } else if (strength === 'custom' && (cfg.antiSlopPrompt || '').trim() && cfg.antiSlopPrompt.trim() !== DEFAULT_ANTISLOP_PROMPT.trim()) {
+    parts.push(cfg.antiSlopPrompt.trim());
   }
+
+  const banned = Array.isArray(cfg.customBannedWords)
+    ? cfg.customBannedWords.map(w => String(w || '').trim()).filter(Boolean)
+    : [];
+
+  if (banned.length) {
+    const header = parts.length ? '' : '[Anti-Slop Custom Banned Words — strictly avoid using these words or phrases:]\n';
+    parts.push(`${header}- Strictly avoid these banned words and phrases: ${banned.map(w => `"${w}"`).join(', ')}.`);
+  }
+
+  return parts.join('\n').trim();
 }
 
-// === Prompt Interceptor: Ephemeral Nudge + Anti-Slop + Cache Analyzer ===
+// === Prompt Interceptor: Ephemeral Nudge + Sticky OOC + Anti-Slop + Cache Analyzer ===
 spindle.registerInterceptor(async (messages, context) => {
   const userId = context?.userId;
   const chatId = context?.chatId || null;
@@ -834,13 +836,26 @@ spindle.registerInterceptor(async (messages, context) => {
   const nextMessages = Array.isArray(messages) ? [...messages] : [];
   const breakdownEntries = [];
 
-  if (cfg.antiSlopEnabled && cfg.antiSlopPrompt.trim()) {
+  if (cfg.antiSlopEnabled) {
+    const slopText = composeAntiSlopText(cfg);
+    if (slopText) {
+      const idx = nextMessages.length;
+      nextMessages.push({
+        role: 'system',
+        content: slopText,
+      });
+      breakdownEntries.push({ messageIndex: idx, name: 'TypeDeck: Anti-Slop Shield' });
+    }
+  }
+
+  const stickyEntry = chatId ? cfg.stickyNudges?.[chatId] : null;
+  if (stickyEntry && stickyEntry.enabled && String(stickyEntry.text || '').trim()) {
     const idx = nextMessages.length;
     nextMessages.push({
       role: 'system',
-      content: cfg.antiSlopPrompt.trim(),
+      content: `[Persistent Director Note — apply throughout this chat]\n${stickyEntry.text.trim()}`,
     });
-    breakdownEntries.push({ messageIndex: idx, name: 'TypeDeck: Anti-Slop Guardrail' });
+    breakdownEntries.push({ messageIndex: idx, name: 'TypeDeck: Sticky OOC' });
   }
 
   const isNormalGen =
@@ -972,13 +987,12 @@ spindle.onFrontendMessage(async (payload, userId) => {
         }
         const warmMessages = st.currPrompt.map(b => ({ role: b.role, content: b.content }));
         warmMessages.push({ role: 'user', content: '.' });
-        await spindle.generate.quiet(
-          {
-            messages: warmMessages,
-            parameters: { max_tokens: 1 },
-          },
-          userId
-        );
+        const warmOpts = {
+          messages: warmMessages,
+          parameters: { max_tokens: 1 },
+        };
+        if (userId) warmOpts.userId = userId;
+        await spindle.generate.quiet(warmOpts);
         st.lastActivityAt = Date.now();
         spindle.toast?.success?.('Prompt cache warmed (1-token ping).', userId);
         spindle.sendToFrontend({ type: 'warm_done', ok: true, lastActivityAt: st.lastActivityAt }, userId);
@@ -1080,20 +1094,67 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
 
       case 'list_characters': {
+        const cfg = await loadUserConfig(userId);
+        const favSet = new Set(cfg.favoriteCharIds || []);
         let res = null;
         try {
-          res = await spindle.characters.list({ limit: 150, offset: 0 });
+          res = await spindle.characters.list({ limit: 300, offset: 0, ...(userId ? { userId } : {}) });
         } catch {
-          res = await spindle.characters.list({ limit: 150, offset: 0, userId });
+          res = await spindle.characters.list({ limit: 300, offset: 0 });
         }
-        const list = (Array.isArray(res?.data) ? res.data : []).map(c => ({
-          id: c.id,
-          name: c.name || 'Unnamed',
-          tags: Array.isArray(c.tags) ? c.tags.slice(0, 3) : [],
-          creator: c.creator || '',
-          avatarUrl: c.avatar_url || `/api/v1/characters/${encodeURIComponent(c.id)}/avatar`,
-        }));
+
+        // Attempt to fetch folder names if Lumiverse exposes a folders API
+        const folderMap = new Map();
+        try {
+          const fApi = spindle.folders?.list || spindle.characters?.listFolders;
+          if (typeof fApi === 'function') {
+            let fRes = null;
+            try {
+              fRes = await fApi({ ...(userId ? { userId } : {}) });
+            } catch {
+              fRes = await fApi();
+            }
+            const fArr = Array.isArray(fRes?.data) ? fRes.data : Array.isArray(fRes) ? fRes : [];
+            for (const f of fArr) {
+              if (f && f.id) folderMap.set(String(f.id), String(f.name || f.title || 'Folder'));
+            }
+          }
+        } catch {}
+
+        const rawChars = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const list = rawChars.map(c => {
+          const id = String(c.id);
+          const fId = c.folder_id || c.folderId || null;
+          const folderName =
+            c.folder_name ||
+            c.folderName ||
+            (typeof c.folder === 'string' ? c.folder : c.folder?.name) ||
+            (fId && folderMap.get(String(fId))) ||
+            'Uncategorized';
+          const nativeFav = Boolean(c.is_favorite || c.isFavorite || c.favorite || c.favorited);
+          return {
+            id,
+            name: c.name || 'Unnamed',
+            tags: Array.isArray(c.tags) ? c.tags.slice(0, 3) : [],
+            creator: c.creator || '',
+            folder: String(folderName || 'Uncategorized').trim() || 'Uncategorized',
+            isFavorite: nativeFav || favSet.has(id),
+            avatarUrl: c.avatar_url || `/api/v1/characters/${encodeURIComponent(id)}/avatar`,
+          };
+        });
         spindle.sendToFrontend({ type: 'characters_list', characters: list }, userId);
+        break;
+      }
+
+      case 'toggle_favorite_char': {
+        const charId = String(payload.characterId || '');
+        if (!charId) return;
+        const cfg = await loadUserConfig(userId);
+        const set = new Set(cfg.favoriteCharIds || []);
+        if (set.has(charId)) set.delete(charId);
+        else set.add(charId);
+        await saveUserConfig(userId, { favoriteCharIds: [...set] });
+        spindle.sendToFrontend({ type: 'favorite_updated', characterId: charId, isFavorite: set.has(charId) }, userId);
         break;
       }
 
