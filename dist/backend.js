@@ -32,28 +32,6 @@ const SIM_STOPWORDS = new Set([
   'than', 'then', 'also', 'just', 'like', 'make', 'use', 'using', 'char', 'user',
 ]);
 
-const MAX_CTX_KEYS = [
-  'maxContext',
-  'max_context',
-  'openai_max_context',
-  'contextSize',
-  'context_size',
-  'contextLength',
-  'context_length',
-  'context_limit',
-  'max_context_tokens',
-  'n_ctx',
-];
-
-const MAX_RESP_KEYS = [
-  'max_tokens',
-  'maxTokens',
-  'openai_max_tokens',
-  'max_response_tokens',
-  'max_length',
-  'response_length',
-];
-
 function getDefaultConfig() {
   return {
     ttlMinutes: 5,
@@ -75,6 +53,7 @@ function getUserState(userId = '__default__') {
     userStates.set(key, {
       config: null,
       activeChatId: null,
+      hintPresetId: null,
       ephemeralNudge: '',
       prevPrompt: null,
       currPrompt: null,
@@ -163,31 +142,63 @@ function normalizeMessages(messages) {
   });
 }
 
-function pickNumberFromContainers(containers, keys) {
-  for (const container of containers) {
-    if (!container || typeof container !== 'object') continue;
-    for (const k of keys) {
-      const v = container[k];
-      if (v !== undefined && v !== null && v !== '') {
+// Deep recursive numeric key scanner (finds nested maxContext, max_tokens, temperature, etc.)
+function findNumericDeep(root, keyRegex, minVal = -Infinity, maxVal = Infinity, maxDepth = 4) {
+  const visited = new Set();
+  const walk = (obj, path, depth) => {
+    if (!obj || typeof obj !== 'object' || depth > maxDepth || visited.has(obj)) return null;
+    visited.add(obj);
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== null && v !== undefined && v !== '' && typeof v !== 'object' && typeof v !== 'boolean') {
         const num = Number(v);
-        if (!Number.isNaN(num) && Number.isFinite(num)) {
-          return { value: num, key: k, container };
+        if (!Number.isNaN(num) && Number.isFinite(num) && keyRegex.test(k) && num >= minVal && num <= maxVal) {
+          return { value: num, key: k, path: [...path, k] };
         }
       }
     }
+    for (const [k, v] of Object.entries(obj)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const hit = walk(v, [...path, k], depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(root, [], 0);
+}
+
+function setByPath(root, path, value) {
+  if (!root || !Array.isArray(path) || !path.length) return;
+  let cur = root;
+  for (let i = 0; i < path.length - 1; i++) {
+    const seg = path[i];
+    if (!cur[seg] || typeof cur[seg] !== 'object') cur[seg] = {};
+    cur = cur[seg];
   }
-  return null;
+  cur[path[path.length - 1]] = value;
 }
 
 async function getActiveConnectionSafe(userId) {
   try {
     if (!spindle.connections?.list) return null;
-    const list = await spindle.connections.list(userId);
+    let list = null;
+    try {
+      list = await spindle.connections.list();
+    } catch {
+      if (userId) list = await spindle.connections.list(userId);
+    }
     const arr = Array.isArray(list) ? list : Array.isArray(list?.data) ? list.data : [];
     const active = arr.find(c => c && (c.active || c.is_active || c.is_default)) || arr[0] || null;
     if (active?.id && spindle.connections?.get) {
-      const full = await spindle.connections.get(active.id, userId);
-      return full || active;
+      try {
+        const full = await spindle.connections.get(active.id);
+        if (full) return full;
+      } catch {
+        if (userId) {
+          const full = await spindle.connections.get(active.id, userId);
+          if (full) return full;
+        }
+      }
     }
     return active;
   } catch {
@@ -196,25 +207,29 @@ async function getActiveConnectionSafe(userId) {
 }
 
 function extractPresetSampler(preset, activeConn = null, fallbackMaxCtx = null) {
-  const containers = [
-    preset?.parameters?.samplerOverrides,
-    preset?.parameters,
-    preset?.prompts,
-    preset?.metadata,
-    preset?.settings,
-    preset,
-    activeConn?.parameters,
-    activeConn?.metadata,
-    activeConn,
-  ].filter(Boolean);
+  const searchTargets = [
+    { name: 'parameters', obj: preset?.parameters },
+    { name: 'prompts', obj: preset?.prompts },
+    { name: 'metadata', obj: preset?.metadata },
+    { name: 'connection', obj: activeConn },
+  ];
 
-  const ctxHit = pickNumberFromContainers(containers, MAX_CTX_KEYS);
-  const respHit = pickNumberFromContainers(containers, MAX_RESP_KEYS);
-  const tempHit = pickNumberFromContainers(containers, ['temperature', 'temp']);
-  const topPHit = pickNumberFromContainers(containers, ['top_p', 'topP']);
-  const minPHit = pickNumberFromContainers(containers, ['min_p', 'minP']);
-  const freqHit = pickNumberFromContainers(containers, ['frequency_penalty', 'freq_penalty', 'frequencyPenalty']);
-  const presHit = pickNumberFromContainers(containers, ['presence_penalty', 'pres_penalty', 'presencePenalty']);
+  const findInTargets = (regex, minV, maxV) => {
+    for (const t of searchTargets) {
+      if (!t.obj || typeof t.obj !== 'object') continue;
+      const hit = findNumericDeep(t.obj, regex, minV, maxV, 4);
+      if (hit) return { ...hit, section: t.name };
+    }
+    return null;
+  };
+
+  const ctxHit = findInTargets(/^(openai_)?(max_?context(_tokens)?|context_?(size|length|limit|window)|n_ctx)$/i, 1024, 10000000);
+  const respHit = findInTargets(/^(openai_)?(max_?(tokens|response(_tokens)?|output(_tokens)?|length)|response_length)$/i, 16, 500000);
+  const tempHit = findInTargets(/^(temperature|temp)$/i, 0, 5);
+  const topPHit = findInTargets(/^top_?p$/i, 0, 1);
+  const minPHit = findInTargets(/^min_?p$/i, 0, 1);
+  const freqHit = findInTargets(/^(frequency|freq)_?penalty$/i, -2, 2);
+  const presHit = findInTargets(/^(presence|pres)_?penalty$/i, -2, 2);
 
   const maxContext = (ctxHit && ctxHit.value > 0)
     ? ctxHit.value
@@ -222,10 +237,11 @@ function extractPresetSampler(preset, activeConn = null, fallbackMaxCtx = null) 
 
   return {
     max_context: maxContext,
-    max_context_key: ctxHit?.key || 'maxContext',
+    max_context_hit: ctxHit ? { section: ctxHit.section, path: ctxHit.path } : null,
     max_tokens: respHit && respHit.value > 0 ? respHit.value : 2048,
-    max_tokens_key: respHit?.key || 'max_tokens',
+    max_tokens_hit: respHit ? { section: respHit.section, path: respHit.path } : null,
     temperature: tempHit ? tempHit.value : 1.0,
+    temp_hit: tempHit ? { section: tempHit.section, path: tempHit.path } : null,
     top_p: topPHit ? topPHit.value : null,
     min_p: minPHit ? minPHit.value : null,
     frequency_penalty: freqHit ? freqHit.value : null,
@@ -417,9 +433,8 @@ function computeSimScore(a, b) {
   return Math.max(jaccard, wOverlap * 0.65 + bOverlap * 0.35);
 }
 
-function analyzePresetBlocks(preset, blockStates = {}) {
-  const rawOrder = Array.isArray(preset?.prompt_order) ? preset.prompt_order : [];
-  const blocks = rawOrder
+function analyzePresetBlocks(rawBlocks, blockStates = {}) {
+  const blocks = (Array.isArray(rawBlocks) ? rawBlocks : [])
     .filter(b => b && b.marker !== 'category' && !b.is_category)
     .map((b, idx) => {
       const id = String(b.id || b.identifier || idx);
@@ -505,75 +520,135 @@ function matchSentBlockToPreset(sentContent, presetBlocks) {
   return null;
 }
 
-// Proper Lumiverse ActivePresetDTO resolution: getActive() -> { preset_id, block_states } -> presets.get(preset_id)
-async function getActivePresetWithStates(chatId, userId) {
+// === Safe Dual-Scope Preset Helpers (User-Scoped First, Operator Fallback) ===
+async function safePresetGet(presetId, userId) {
+  if (!presetId || !spindle.presets?.get) return null;
   try {
-    if (spindle.presets?.getActive) {
-      let active = null;
-      try {
-        active = chatId
-          ? await spindle.presets.getActive(chatId)
-          : await spindle.presets.getActive();
-      } catch {
-        active = await spindle.presets.getActive();
-      }
-      if (active?.preset_id && spindle.presets?.get) {
-        const preset = await spindle.presets.get(active.preset_id);
-        if (preset) {
-          return { preset, blockStates: active.block_states || {} };
-        }
-      }
-      if (active?.preset) {
-        return { preset: active.preset, blockStates: active.block_states || {} };
-      }
-      if (active?.id) {
-        return { preset: active, blockStates: active.block_states || {} };
-      }
-    }
-  } catch (err) {
-    spindle.log?.warn?.('[TypeDeck Lumi] getActive preset failed:', err?.message || err);
+    const p = await spindle.presets.get(presetId);
+    if (p) return p;
+  } catch {}
+  if (userId) {
+    try {
+      const p = await spindle.presets.get(presetId, userId);
+      if (p) return p;
+    } catch {}
   }
+  return null;
+}
 
-  try {
-    if (spindle.presets?.list) {
-      const res = await spindle.presets.list({ limit: 50, offset: 0 });
+async function safePresetList(userId) {
+  if (!spindle.presets?.list) return [];
+  const attempts = [{ limit: 100, offset: 0 }];
+  if (userId) attempts.push({ limit: 100, offset: 0, userId });
+  for (const opts of attempts) {
+    try {
+      const res = await spindle.presets.list(opts);
       const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-      if (list[0]?.id && spindle.presets?.get) {
-        const full = await spindle.presets.get(list[0].id);
-        return { preset: full || list[0], blockStates: {} };
-      }
-      return { preset: list[0] || null, blockStates: {} };
-    }
-  } catch (err) {
-    spindle.log?.warn?.('[TypeDeck Lumi] presets.list fallback failed:', err?.message || err);
+      if (list.length) return list;
+    } catch {}
   }
-
-  return { preset: null, blockStates: {} };
+  return [];
 }
 
-async function listPresetsSafe() {
+async function safePresetBlocksList(presetId, userId) {
+  if (!presetId || !spindle.presets?.blocks?.list) return [];
   try {
-    const res = await spindle.presets.list({ limit: 100, offset: 0 });
-    const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-    return list.map(p => ({ id: p.id, name: p.name || 'Unnamed Preset' }));
+    const res = await spindle.presets.blocks.list(presetId);
+    if (Array.isArray(res) && res.length) return res;
+  } catch {}
+  if (userId) {
+    try {
+      const res = await spindle.presets.blocks.list(presetId, userId);
+      if (Array.isArray(res) && res.length) return res;
+    } catch {}
+  }
+  return [];
+}
+
+async function safePresetGetActive(chatId, userId) {
+  if (!spindle.presets?.getActive) return null;
+  const attempts = [];
+  if (chatId) attempts.push(() => spindle.presets.getActive(chatId));
+  attempts.push(() => spindle.presets.getActive());
+  if (chatId && userId) attempts.push(() => spindle.presets.getActive(chatId, userId));
+  if (userId) attempts.push(() => spindle.presets.getActive(undefined, userId));
+
+  for (const fn of attempts) {
+    try {
+      const res = await fn();
+      if (res && (res.preset_id || res.id || res.preset)) return res;
+    } catch {}
+  }
+  return null;
+}
+
+async function getActivePresetWithStates(chatId, userId, hintPresetId = null) {
+  const active = await safePresetGetActive(chatId, userId);
+  const blockStates = active?.block_states || {};
+
+  if (active?.preset_id) {
+    const preset = await safePresetGet(active.preset_id, userId);
+    if (preset) return { preset, blockStates, activeSource: active.source || 'active' };
+  }
+  if (active?.preset) {
+    return { preset: active.preset, blockStates, activeSource: active.source || 'active' };
+  }
+  if (active?.id) {
+    return { preset: active, blockStates, activeSource: active.source || 'active' };
+  }
+
+  if (hintPresetId) {
+    const preset = await safePresetGet(hintPresetId, userId);
+    if (preset) return { preset, blockStates, activeSource: 'hint' };
+  }
+
+  const list = await safePresetList(userId);
+  if (list.length) {
+    const full = list[0]?.id ? await safePresetGet(list[0].id, userId) : null;
+    return { preset: full || list[0], blockStates: {}, activeSource: 'list_first' };
+  }
+
+  return { preset: null, blockStates: {}, activeSource: 'none' };
+}
+
+async function safePresetUpdate(presetId, input, userId) {
+  if (!spindle.presets?.update) return null;
+  try {
+    return await spindle.presets.update(presetId, input);
   } catch {
-    return [];
+    if (userId) return await spindle.presets.update(presetId, input, userId);
+    throw new Error('Preset update failed');
   }
 }
 
-async function estimateChatHistoryTokensSafe(chatId) {
+async function safeBlockUpdate(presetId, blockId, input, userId) {
+  if (!spindle.presets?.blocks?.update) return null;
+  try {
+    return await spindle.presets.blocks.update(presetId, blockId, input);
+  } catch {
+    if (userId) {
+      try {
+        return await spindle.presets.blocks.update(presetId, blockId, input, userId);
+      } catch {}
+    }
+    return null;
+  }
+}
+
+async function estimateChatHistoryTokensSafe(chatId, userId) {
   if (!chatId) return 0;
-  // Prefer Lumiverse's native server-side chat token counter
   try {
     if (typeof spindle.tokens?.countChat === 'function') {
       const res = await spindle.tokens.countChat(chatId, { modelSource: 'main' });
-      if (typeof res?.total_tokens === 'number' && res.total_tokens >= 0) {
-        return res.total_tokens;
-      }
+      if (typeof res?.total_tokens === 'number' && res.total_tokens >= 0) return res.total_tokens;
     }
-  } catch {
-    // Fall back to reading messages
-  }
+  } catch {}
+  try {
+    if (typeof spindle.tokens?.countChat === 'function') {
+      const res = await spindle.tokens.countChat(chatId);
+      if (typeof res?.total_tokens === 'number' && res.total_tokens >= 0) return res.total_tokens;
+    }
+  } catch {}
   if (!spindle.chats) return 0;
   try {
     let msgs = null;
@@ -629,21 +704,44 @@ function buildContextBreakdown(blocksList, currPrompt, maxContext, fallbackChatT
   };
 }
 
-async function buildFullSnapshot(userId, chatIdOverride = null) {
+async function getDrawerTabsSafe(userId) {
+  try {
+    if (!spindle.ui?.getDrawerTabs) return [];
+    const tabs = await spindle.ui.getDrawerTabs(userId ? { userId } : undefined);
+    return Array.isArray(tabs) ? tabs : [];
+  } catch {
+    try {
+      const tabs = await spindle.ui.getDrawerTabs();
+      return Array.isArray(tabs) ? tabs : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride = null) {
   const st = getUserState(userId);
   const cfg = await loadUserConfig(userId);
   const chatId = chatIdOverride || st.activeChatId || null;
   if (chatId) st.activeChatId = chatId;
+  if (presetIdOverride) st.hintPresetId = presetIdOverride;
 
-  const [{ preset, blockStates }, presetsList, activeConn, fallbackChatTok] = await Promise.all([
-    getActivePresetWithStates(chatId, userId),
-    listPresetsSafe(),
+  const [{ preset, blockStates, activeSource }, presetsRaw, activeConn, fallbackChatTok, drawerTabs] = await Promise.all([
+    getActivePresetWithStates(chatId, userId, st.hintPresetId),
+    safePresetList(userId),
     getActiveConnectionSafe(userId),
-    st.currPrompt?.length ? Promise.resolve(0) : estimateChatHistoryTokensSafe(chatId),
+    st.currPrompt?.length ? Promise.resolve(0) : estimateChatHistoryTokensSafe(chatId, userId),
+    getDrawerTabsSafe(userId),
   ]);
 
+  let rawBlocks = Array.isArray(preset?.prompt_order) ? preset.prompt_order : [];
+  if (!rawBlocks.length && preset?.id) {
+    rawBlocks = await safePresetBlocksList(preset.id, userId);
+  }
+
+  const presetsList = presetsRaw.map(p => ({ id: p.id, name: p.name || 'Unnamed Preset' }));
   const sampler = extractPresetSampler(preset, activeConn, st.lastInterceptorMaxCtx);
-  const { blocks, duplicates, flaggedBlockIds } = analyzePresetBlocks(preset, blockStates);
+  const { blocks, duplicates, flaggedBlockIds } = analyzePresetBlocks(rawBlocks, blockStates);
 
   st.duplicates = duplicates;
   st.flaggedBlockIds = flaggedBlockIds;
@@ -693,12 +791,20 @@ async function buildFullSnapshot(userId, chatIdOverride = null) {
     sentBlocks,
     lastActivityAt: st.lastActivityAt,
     telemetry: st.telemetry,
+    debugInfo: {
+      activeSource,
+      presetName: preset?.name || null,
+      paramKeys: preset?.parameters ? Object.keys(preset.parameters).slice(0, 20) : [],
+      promptKeys: preset?.prompts ? Object.keys(preset.prompts).slice(0, 20) : [],
+      ctxHit: sampler.max_context_hit,
+      drawerTabIds: drawerTabs.map(t => t.id),
+    },
   };
 }
 
-async function pushSnapshot(userId, chatIdOverride = null) {
+async function pushSnapshot(userId, chatIdOverride = null, presetIdOverride = null) {
   try {
-    const snap = await buildFullSnapshot(userId, chatIdOverride);
+    const snap = await buildFullSnapshot(userId, chatIdOverride, presetIdOverride);
     spindle.sendToFrontend(snap, userId);
   } catch (err) {
     spindle.log?.warn?.('[TypeDeck Lumi] Snapshot error:', err?.message || err);
@@ -712,10 +818,14 @@ spindle.registerInterceptor(async (messages, context) => {
   const st = getUserState(userId);
   const cfg = await loadUserConfig(userId);
   if (chatId) st.activeChatId = chatId;
+  if (context?.presetId) st.hintPresetId = context.presetId;
 
-  const ctxCap = pickNumberFromContainers(
-    [context, context?.preset?.parameters, context?.preset, context?.parameters, context?.connection],
-    MAX_CTX_KEYS
+  const ctxCap = findNumericDeep(
+    context,
+    /^(openai_)?(max_?context(_tokens)?|context_?(size|length|limit|window)|n_ctx)$/i,
+    1024,
+    10000000,
+    3
   );
   if (ctxCap && ctxCap.value > 0) {
     st.lastInterceptorMaxCtx = ctxCap.value;
@@ -756,7 +866,7 @@ spindle.registerInterceptor(async (messages, context) => {
   st.analysis = analyzeCache(st.prevPrompt, st.currPrompt);
   st.lastActivityAt = Date.now();
 
-  setTimeout(() => pushSnapshot(userId, chatId), 50);
+  setTimeout(() => pushSnapshot(userId, chatId, context?.presetId || null), 50);
 
   return {
     messages: nextMessages,
@@ -811,7 +921,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
     switch (payload.type) {
       case 'init':
       case 'get_state': {
-        await pushSnapshot(userId, payload.chatId || null);
+        await pushSnapshot(userId, payload.chatId || null, payload.activePresetId || null);
         break;
       }
 
@@ -823,17 +933,22 @@ spindle.onFrontendMessage(async (payload, userId) => {
           st.currPrompt = null;
           st.analysis = null;
         }
+        if (payload.activePresetId) st.hintPresetId = payload.activePresetId;
         const cfg = await loadUserConfig(userId);
         if (cfg.perChatTempEnabled && newChatId && typeof cfg.chatTemps[newChatId] === 'number') {
-          const { preset } = await getActivePresetWithStates(newChatId, userId);
-          if (preset?.id && spindle.presets?.update) {
-            await spindle.presets.update(preset.id, {
-              expected_cache_revision: preset.cache_revision,
-              parameters: { ...(preset.parameters || {}), temperature: cfg.chatTemps[newChatId] },
-            });
+          const { preset } = await getActivePresetWithStates(newChatId, userId, st.hintPresetId);
+          if (preset?.id) {
+            await safePresetUpdate(
+              preset.id,
+              {
+                expected_cache_revision: preset.cache_revision,
+                parameters: { ...(preset.parameters || {}), temperature: cfg.chatTemps[newChatId] },
+              },
+              userId
+            );
           }
         }
-        await pushSnapshot(userId, newChatId);
+        await pushSnapshot(userId, newChatId, payload.activePresetId || null);
         break;
       }
 
@@ -871,39 +986,59 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
 
       case 'update_sampler': {
-        const { preset } = await getActivePresetWithStates(st.activeChatId, userId);
+        const { preset } = await getActivePresetWithStates(st.activeChatId, userId, st.hintPresetId);
         if (!preset?.id) {
           spindle.toast?.warning?.('No active preset found.', userId);
           return;
         }
         const activeConn = await getActiveConnectionSafe(userId);
-        const currentSampler = extractPresetSampler(preset, activeConn, st.lastInterceptorMaxCtx);
+        const curSampler = extractPresetSampler(preset, activeConn, st.lastInterceptorMaxCtx);
         const incoming = payload.params || {};
-        const nextParams = { ...(preset.parameters || {}) };
+
+        const nextParameters = JSON.parse(JSON.stringify(preset.parameters || {}));
+        const nextPrompts = JSON.parse(JSON.stringify(preset.prompts || {}));
+        let touchedPrompts = false;
 
         for (const [k, v] of Object.entries(incoming)) {
           if (k === 'max_context') {
             const num = Math.max(1024, Number(v) || 32768);
-            nextParams.maxContext = num;
-            if (currentSampler.max_context_key && currentSampler.max_context_key !== 'maxContext') {
-              nextParams[currentSampler.max_context_key] = num;
+            if (curSampler.max_context_hit?.section === 'prompts') {
+              setByPath(nextPrompts, curSampler.max_context_hit.path, num);
+              touchedPrompts = true;
+            } else if (curSampler.max_context_hit?.section === 'parameters') {
+              setByPath(nextParameters, curSampler.max_context_hit.path, num);
+            } else {
+              nextParameters.maxContext = num;
             }
             st.lastInterceptorMaxCtx = num;
           } else if (k === 'max_tokens') {
             const num = Math.max(64, Number(v) || 2048);
-            nextParams.max_tokens = num;
-            if (currentSampler.max_tokens_key && currentSampler.max_tokens_key !== 'max_tokens') {
-              nextParams[currentSampler.max_tokens_key] = num;
+            if (curSampler.max_tokens_hit?.section === 'prompts') {
+              setByPath(nextPrompts, curSampler.max_tokens_hit.path, num);
+              touchedPrompts = true;
+            } else if (curSampler.max_tokens_hit?.section === 'parameters') {
+              setByPath(nextParameters, curSampler.max_tokens_hit.path, num);
+            } else {
+              nextParameters.max_tokens = num;
+            }
+          } else if (k === 'temperature') {
+            if (curSampler.temp_hit?.section === 'parameters') {
+              setByPath(nextParameters, curSampler.temp_hit.path, v);
+            } else {
+              nextParameters.temperature = v;
             }
           } else {
-            nextParams[k] = v;
+            nextParameters[k] = v;
           }
         }
 
-        await spindle.presets.update(preset.id, {
+        const updatePayload = {
           expected_cache_revision: preset.cache_revision,
-          parameters: nextParams,
-        });
+          parameters: nextParameters,
+        };
+        if (touchedPrompts) updatePayload.prompts = nextPrompts;
+
+        await safePresetUpdate(preset.id, updatePayload, userId);
 
         if (incoming.temperature !== undefined && st.activeChatId) {
           const cfg = await loadUserConfig(userId);
@@ -917,29 +1052,40 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
 
       case 'toggle_block': {
-        const { preset } = await getActivePresetWithStates(st.activeChatId, userId);
+        const { preset } = await getActivePresetWithStates(st.activeChatId, userId, st.hintPresetId);
         if (!preset?.id || !payload.blockId) return;
-        if (spindle.presets?.blocks?.update) {
-          await spindle.presets.blocks.update(preset.id, payload.blockId, {
-            enabled: Boolean(payload.enabled),
-          });
-        } else {
+        const updated = await safeBlockUpdate(
+          preset.id,
+          payload.blockId,
+          { enabled: Boolean(payload.enabled) },
+          userId
+        );
+        if (!updated) {
           const nextOrder = (preset.prompt_order || []).map(b =>
             String(b.id || b.identifier) === String(payload.blockId)
               ? { ...b, enabled: Boolean(payload.enabled) }
               : b
           );
-          await spindle.presets.update(preset.id, {
-            expected_cache_revision: preset.cache_revision,
-            prompt_order: nextOrder,
-          });
+          await safePresetUpdate(
+            preset.id,
+            {
+              expected_cache_revision: preset.cache_revision,
+              prompt_order: nextOrder,
+            },
+            userId
+          );
         }
         await pushSnapshot(userId);
         break;
       }
 
       case 'list_characters': {
-        const res = await spindle.characters.list({ limit: 150, offset: 0 });
+        let res = null;
+        try {
+          res = await spindle.characters.list({ limit: 150, offset: 0 });
+        } catch {
+          res = await spindle.characters.list({ limit: 150, offset: 0, userId });
+        }
         const list = (Array.isArray(res?.data) ? res.data : []).map(c => ({
           id: c.id,
           name: c.name || 'Unnamed',
@@ -952,8 +1098,19 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
 
       case 'open_preset_editor': {
+        const tabs = await getDrawerTabsSafe(userId);
+        const found = tabs.find(t => {
+          const hay = `${t.id} ${t.tabName || ''} ${t.shortName || ''} ${(t.keywords || []).join(' ')}`.toLowerCase();
+          return hay.includes('preset') || hay.includes('loom') || hay.includes('prompt');
+        });
+        const tabId = found?.id || 'presets';
+
         if (spindle.ui?.openDrawerTab) {
-          await spindle.ui.openDrawerTab('presets');
+          try {
+            await spindle.ui.openDrawerTab(tabId, userId ? { userId } : undefined);
+          } catch {
+            await spindle.ui.openDrawerTab(tabId);
+          }
         }
         if (payload.blockName || payload.blockId) {
           spindle.sendToFrontend(
