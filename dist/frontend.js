@@ -20,6 +20,7 @@ const ICONS = {
   users: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
   chevron: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
   expand: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>',
+  folder: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
 };
 
 const QUICK_BAN_SUGGESTIONS = [
@@ -76,7 +77,6 @@ const CSS_TEXT = `
   box-sizing: border-box;
 }
 
-/* Zen Hairline Mode */
 .tdl-zen-hairline {
   display: none;
   width: 100%;
@@ -97,7 +97,6 @@ const CSS_TEXT = `
 #${RAIL_ID}.zen .tdl-dock,
 #${RAIL_ID}.zen .tdl-popover { display: none !important; }
 
-/* Full-Width Sleek Progress Bar */
 .tdl-ctx-bar {
   display: flex;
   align-items: center;
@@ -185,7 +184,6 @@ const CSS_TEXT = `
   color: #fca5a5;
 }
 
-/* Slim Minimal Icon Dock Row */
 .tdl-dock {
   display: flex;
   align-items: center;
@@ -264,7 +262,6 @@ const CSS_TEXT = `
   border-radius: 50%;
 }
 
-/* Frosted Glass Popover */
 .tdl-popover {
   display: none;
   width: 100%;
@@ -309,12 +306,10 @@ const CSS_TEXT = `
   min-height: 0;
   box-sizing: border-box;
 }
-/* CRITICAL: Prevent flex children (like block lists or selects) from shrinking to 0px */
 .tdl-pop-body > * {
   flex-shrink: 0;
 }
 
-/* Context Breakdown (Ryse-style) */
 .tdl-bd-bar {
   display: flex;
   width: 100%;
@@ -357,7 +352,6 @@ const CSS_TEXT = `
   font-size: 10px;
 }
 
-/* Accordion */
 .tdl-acc {
   border-radius: 9px;
   border: 1px solid var(--tdl-border-soft);
@@ -413,7 +407,6 @@ const CSS_TEXT = `
   flex-shrink: 0;
 }
 
-/* Status & Warmer Cards */
 .tdl-card {
   padding: 9px 10px;
   border-radius: 9px;
@@ -500,6 +493,10 @@ const CSS_TEXT = `
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
 }
 .tdl-btn:hover { background: var(--tdl-hover); }
 .tdl-btn.primary {
@@ -548,7 +545,7 @@ const CSS_TEXT = `
 .tdl-char-card {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   padding: 7px 9px;
   border-radius: 9px;
   border: 1px solid var(--tdl-border-soft);
@@ -599,7 +596,6 @@ const CSS_TEXT = `
   font-weight: 600;
 }
 
-/* Fullscreen Expand Editor Modal */
 #${EXPAND_ID} {
   position: fixed;
   inset: 0;
@@ -655,7 +651,6 @@ const CSS_TEXT = `
   transition: outline 0.3s ease;
 }
 
-/* Tabs, Segmented Controls & Banned Word Chips */
 .tdl-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -794,6 +789,16 @@ function fmtTok(n) {
   return num >= 1000 ? `${(num / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(num);
 }
 
+function fmtShortDate(ts) {
+  if (!ts) return '';
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  try {
+    return new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
 function countRunLeft(str, pos, ch) {
   let n = 0;
   for (let i = pos - 1; i >= 0 && str[i] === ch; i--) n++;
@@ -815,6 +820,7 @@ export function setup(ctx) {
   let nudgeSubMode = 'one_turn'; // 'one_turn' | 'sticky'
   let tplFolderFilter = '__all__';
   let charTab = 'all'; // 'all' | 'favs'
+  let viewingCharFolder = null; // { id, name, loading, chats }
   let charactersCache = [];
   let draftTokens = 0;
   let draftTimer = null;
@@ -917,7 +923,6 @@ export function setup(ctx) {
     return null;
   }
 
-  // Locate a preset block inside Lumiverse's Preset drawer DOM after opening it
   function locateBlockInPresetDrawer(blockId, blockName) {
     const wantName = String(blockName || '').trim().toLowerCase();
     const wantId = String(blockId || '').trim();
@@ -1021,7 +1026,7 @@ export function setup(ctx) {
         <div class="tdl-dock-left">
           <button type="button" class="tdl-icon-btn" id="tdl-ana-btn" title="Context & Prompt Analyzer">${ICONS.bolt}</button>
           <button type="button" class="tdl-icon-btn" id="tdl-warm-btn" title="Tap: Warm cache (1 tok) · Right-click / Long-press: TTL & Zen">${ICONS.flame}<span id="tdl-warm-lbl">5m</span></button>
-          <button type="button" class="tdl-icon-btn" id="tdl-nudge-btn" title="One-Turn Nudge & Anti-Slop">${ICONS.sparkle}<span>Nudge</span></button>
+          <button type="button" class="tdl-icon-btn" id="tdl-nudge-btn" title="One-Turn Nudge, Sticky OOC & Anti-Slop">${ICONS.sparkle}<span>Nudge</span></button>
           <button type="button" class="tdl-icon-btn" id="tdl-preset-btn" title="Quick Preset, Samplers & Block Toggles">${ICONS.sliders}</button>
           <button type="button" class="tdl-icon-btn" id="tdl-char-btn" title="Quick Character Switcher">${ICONS.users}</button>
         </div>
@@ -1160,6 +1165,7 @@ export function setup(ctx) {
 
   function closePop() {
     activePop = null;
+    viewingCharFolder = null;
     const pop = rootEl?.querySelector('#tdl-pop');
     if (pop) {
       pop.classList.remove('open');
@@ -1174,6 +1180,7 @@ export function setup(ctx) {
       return;
     }
     activePop = name;
+    viewingCharFolder = null;
     const pop = rootEl?.querySelector('#tdl-pop');
     if (!pop) return;
     pop.classList.add('open');
@@ -1255,6 +1262,306 @@ export function setup(ctx) {
                     </div>
                     <button type="button" class="tdl-btn tdl-jump-prompt" data-bid="${esc(d.a.id)}" data-bname="${esc(d.a.name)}" style="text-align:left;display:flex;justify-content:space-between;font-weight:500;">
                       <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.a.name)}</span><span>↗</span>
+                    </button>
+                    <button type="button" class="tdl-btn tdl-jump-prompt" data-bid="${esc(d.b.id)}" data-bname="${esc(d.b.name)}" style="text-align:left;display:flex;justify-content:space-between;font-weight:500;">
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.b.name)}</span><span>↗</span>
+                    </button>
+                  </div>
+                `).join('')}
+          </div>
+        </div>
+
+        <div class="tdl-row">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:12px;font-weight:600;">Cache Warmer</div>
+            <div style="font-size:10.5px;color:var(--tdl-muted);" id="tdl-pop-ttl">${esc(ttl.full)}</div>
+          </div>
+          <button type="button" class="tdl-btn primary" id="tdl-pop-warm">🔥 Warm (1 tok)</button>
+        </div>
+
+        ${a ? `
+          <div class="tdl-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span class="tdl-status-badge ${a.status}">${esc(a.label)}</span>
+              <span style="font-size:11.5px;font-weight:700;">${a.cachedPct != null ? `${a.cachedPct}% prefix` : '— prefix'}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--tdl-muted);line-height:1.4;">${esc(a.summary)}</div>
+            <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--tdl-muted);padding-top:4px;border-top:1px solid var(--tdl-border-soft);">
+              <span>Blocks matched: <b style="color:var(--tdl-text);">${a.matchedBlocks}/${a.totalBlocks}</b></span>
+              <span>Reusable: <b style="color:var(--tdl-text);">~${fmtTok(a.reusableTokens)}</b></span>
+            </div>
+          </div>
+
+          <div class="tdl-acc" id="tdl-fix-acc">
+            <button type="button" class="tdl-acc-head" data-acc="tdl-fix-acc">
+              <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>How to Fix (${(a.fixes || []).length})</span></span>
+            </button>
+            <div class="tdl-acc-body">
+              ${(a.fixes || []).map(f => `<div style="font-size:11px;line-height:1.45;">• ${esc(f)}</div>`).join('')}
+            </div>
+          </div>
+
+          ${a.breakIdx >= 0 && a.diff ? `
+            <div class="tdl-acc" id="tdl-diff-acc">
+              <button type="button" class="tdl-acc-head" data-acc="tdl-diff-acc">
+                <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>First Breakpoint · #${a.breakIdx} (${esc(a.breakRole)})</span></span>
+              </button>
+              <div class="tdl-acc-body" style="font-size:11px;line-height:1.4;">
+                <div><b style="color:#fca5a5;">Before:</b> ${esc(a.diff.before)}</div>
+                <div><b style="color:#86efac;">After:</b> ${esc(a.diff.after)}</div>
+                <button type="button" class="tdl-btn primary tdl-jump-prompt" data-bid="${esc(a.matchedBlockId || '')}" data-bname="${esc(a.matchedBlockName || '')}" style="margin-top:4px;">
+                  ↗ Open Source${a.matchedBlockName ? `: ${esc(a.matchedBlockName)}` : ''}
+                </button>
+              </div>
+            </div>
+          ` : ''}
+        ` : `
+          <div class="tdl-card" style="text-align:center;color:var(--tdl-muted);font-size:11.5px;">
+            No prompt captured yet. Send a reply to measure live prefix stability.
+          </div>
+        `}
+
+        ${sent.length ? `
+          <div class="tdl-acc" id="tdl-sent-acc">
+            <button type="button" class="tdl-acc-head" data-acc="tdl-sent-acc">
+              <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Sent Prompt Blocks (${sent.length})</span></span>
+            </button>
+            <div class="tdl-acc-body" style="max-height:175px;overflow-y:auto;">
+              ${sent.map(b => `
+                <button type="button" class="tdl-btn tdl-jump-prompt" data-bid="${esc(b.matchedBlockId || '')}" data-bname="${esc(b.matchedBlockName || '')}" style="display:flex;align-items:center;gap:6px;text-align:left;font-weight:400;padding:5px 7px;">
+                  <span style="color:var(--tdl-muted);font-weight:700;flex-shrink:0;">#${b.index}</span>
+                  <span style="font-size:10px;padding:1px 5px;border-radius:4px;background:var(--tdl-hover);flex-shrink:0;">${esc(b.role)}</span>
+                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tdl-muted);">${esc(b.matchedBlockName ? `[${b.matchedBlockName}] ${b.preview}` : b.preview)}</span>
+                  <span style="font-size:10px;color:var(--tdl-muted);flex-shrink:0;">${fmtTok(b.tokens)}</span>
+                  <span style="color:var(--tdl-accent);flex-shrink:0;">↗</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="tdl-note">
+          <b>Note:</b> If <b>Squash System Messages</b> (or Collapse into single user message) is enabled in your preset, or a block comes from a dynamic <code>{{macro}}</code>, multiple prompts merge into one block so jumping may open the Preset Editor top instead of a single block.
+        </div>
+
+        ${dbg ? `
+          <div class="tdl-acc" id="tdl-dbg-acc">
+            <button type="button" class="tdl-acc-head" data-acc="tdl-dbg-acc" style="padding:6px 10px;font-size:11px;color:var(--tdl-muted);">
+              <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Sync Debug</span></span>
+              <span class="tdl-count-pill">${esc(dbg.activeSource || '')}</span>
+            </button>
+            <div class="tdl-acc-body" style="font-size:10px;color:var(--tdl-muted);font-family:monospace;line-height:1.45;">
+              <div>Preset: ${esc(state?.activePresetName || 'none')} (${esc(state?.activePresetId || 'null')})</div>
+              <div>MaxCtx: ${esc(bd.max)} via ${esc(dbg.ctxHit || 'fallback')}</div>
+              <div>ParamKeys: ${esc((dbg.paramKeys || []).join(', ') || '(none)')}</div>
+              <div>Tabs: ${esc((dbg.drawerTabIds || []).join(', ') || '(none)')}</div>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="tdl-credit">TypeDeck Lumi · <a href="https://github.com/decayintime/typedeck-lumi" target="_blank" rel="noopener noreferrer">by decayintime ↗</a></div>
+      </div>
+    `;
+
+    pop.querySelector('#tdl-open-loom')?.addEventListener('click', () => jumpToPromptBlock(null, null));
+    pop.querySelector('#tdl-pop-warm')?.addEventListener('click', () => ctx.sendToBackend({ type: 'warm_cache' }));
+
+    pop.querySelectorAll('[data-acc]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        pop.querySelector(`#${btn.dataset.acc}`)?.classList.toggle('open');
+      });
+    });
+
+    pop.querySelectorAll('.tdl-jump-prompt').forEach(btn => {
+      btn.addEventListener('click', () => {
+        jumpToPromptBlock(btn.dataset.bid || null, btn.dataset.bname || null);
+      });
+    });
+  }
+
+  // === 2. Quick Preset & Samplers Popover ===
+  function renderPresetPop(pop) {
+    const cfg = state?.config || {};
+    const s = state?.sampler || {
+      temperature: 1.0,
+      max_context: 32768,
+      max_tokens: 2048,
+      top_p: null,
+      min_p: null,
+      frequency_penalty: null,
+      presence_penalty: null,
+    };
+    const presets = state?.presets || [];
+    const blocks = state?.blocks || [];
+
+    pop.innerHTML = `
+      <div class="tdl-pop-head">
+        <span class="tdl-pop-title">Quick Preset & Samplers</span>
+        <button type="button" class="tdl-btn" id="tdl-open-loom-2" style="padding:3px 8px;font-size:10.5px;">Full Editor ↗</button>
+      </div>
+      <div class="tdl-pop-body">
+        ${presets.length ? `
+          <select class="tdl-select" id="tdl-preset-sel">
+            ${presets.map(p => `<option value="${esc(p.id)}" ${p.id === state?.activePresetId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+        ` : `<div style="font-size:11.5px;color:var(--tdl-muted);">Active Preset: <b style="color:var(--tdl-text);">${esc(state?.activePresetName || 'None')}</b></div>`}
+
+        <div class="tdl-card">
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+            <span style="color:var(--tdl-muted);">Temperature</span>
+            <b id="tdl-temp-val">${Number(s.temperature ?? 1).toFixed(2)}</b>
+          </div>
+          <input type="range" id="tdl-temp-rng" min="0" max="2" step="0.05" value="${Number(s.temperature ?? 1)}" style="width:100%;accent-color:var(--tdl-accent);">
+        </div>
+
+        <div class="tdl-acc" id="tdl-samplers-acc">
+          <button type="button" class="tdl-acc-head" data-acc="tdl-samplers-acc">
+            <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Context & Samplers</span></span>
+            <span class="tdl-count-pill">${fmtTok(s.max_context)} · ${fmtTok(s.max_tokens)}</span>
+          </button>
+          <div class="tdl-acc-body">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:3px;">Context Size</div>
+                <input type="number" class="tdl-input" id="tdl-maxctx-in" min="1024" step="1024" value="${Number(s.max_context || 32768)}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:3px;">Max Response</div>
+                <input type="number" class="tdl-input" id="tdl-maxtok-in" min="64" step="128" value="${Number(s.max_tokens || 2048)}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:3px;">Top-P</div>
+                <input type="number" class="tdl-input" id="tdl-topp-in" min="0" max="1" step="0.02" placeholder="—" value="${s.top_p != null ? Number(s.top_p) : ''}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:3px;">Min-P</div>
+                <input type="number" class="tdl-input" id="tdl-minp-in" min="0" max="1" step="0.01" placeholder="—" value="${s.min_p != null ? Number(s.min_p) : ''}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:3px;">Freq Penalty</div>
+                <input type="number" class="tdl-input" id="tdl-freq-in" min="-2" max="2" step="0.05" placeholder="—" value="${s.frequency_penalty != null ? Number(s.frequency_penalty) : ''}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:3px;">Pres Penalty</div>
+                <input type="number" class="tdl-input" id="tdl-pres-in" min="-2" max="2" step="0.05" placeholder="—" value="${s.presence_penalty != null ? Number(s.presence_penalty) : ''}">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tdl-row">
+          <div>
+            <div style="font-size:12px;font-weight:600;">Remember Temp Per Chat</div>
+            <div style="font-size:10.5px;color:var(--tdl-muted);">Auto-restore temperature per chat</div>
+          </div>
+          <label class="tdl-switch">
+            <input type="checkbox" id="tdl-perchat-temp" ${cfg.perChatTempEnabled ? 'checked' : ''}>
+            <span class="tdl-slider"></span>
+          </label>
+        </div>
+
+        <div class="tdl-row">
+          <div>
+            <div style="font-size:12px;font-weight:600;">Auto-Close Markdown</div>
+            <div style="font-size:10.5px;color:var(--tdl-muted);">Pairs *, **, ***, {{, and " in composer</div>
+          </div>
+          <label class="tdl-switch">
+            <input type="checkbox" id="tdl-autoclose-cb" ${cfg.autocloseEnabled !== false ? 'checked' : ''}>
+            <span class="tdl-slider"></span>
+          </label>
+        </div>
+
+        <input type="text" class="tdl-input" id="tdl-blk-filter" placeholder="Filter preset blocks (${blocks.length})...">
+        <div id="tdl-blk-list" style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto;"></div>
+      </div>
+    `;
+
+    pop.querySelector('#tdl-open-loom-2')?.addEventListener('click', () => jumpToPromptBlock(null, null));
+
+    pop.querySelectorAll('[data-acc]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        pop.querySelector(`#${btn.dataset.acc}`)?.classList.toggle('open');
+      });
+    });
+
+    pop.querySelector('#tdl-preset-sel')?.addEventListener('change', async (e) => {
+      const presetId = e.target.value;
+      try {
+        await ctx.host?.surfaces?.invoke?.({ kind: 'entity_action', id: 'switch_preset' }, { presetId });
+      } catch {}
+      setTimeout(() => ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId(), activePresetId: presetId }), 260);
+    });
+
+    const tempRng = pop.querySelector('#tdl-temp-rng');
+    const tempVal = pop.querySelector('#tdl-temp-val');
+    tempRng?.addEventListener('input', () => {
+      if (tempVal) tempVal.textContent = Number(tempRng.value).toFixed(2);
+    });
+    tempRng?.addEventListener('change', () => {
+      ctx.sendToBackend({ type: 'update_sampler', params: { temperature: Number(tempRng.value) } });
+    });
+
+    const bindNumSampler = (sel, key) => {
+      pop.querySelector(sel)?.addEventListener('change', (e) => {
+        const raw = e.target.value.trim();
+        if (raw === '') return;
+        const val = Number(raw);
+        if (!Number.isNaN(val)) ctx.sendToBackend({ type: 'update_sampler', params: { [key]: val } });
+      });
+    };
+
+    bindNumSampler('#tdl-maxctx-in', 'max_context');
+    bindNumSampler('#tdl-maxtok-in', 'max_tokens');
+    bindNumSampler('#tdl-topp-in', 'top_p');
+    bindNumSampler('#tdl-minp-in', 'min_p');
+    bindNumSampler('#tdl-freq-in', 'frequency_penalty');
+    bindNumSampler('#tdl-pres-in', 'presence_penalty');
+
+    pop.querySelector('#tdl-perchat-temp')?.addEventListener('change', (e) => {
+      ctx.sendToBackend({ type: 'save_config', patch: { perChatTempEnabled: e.target.checked } });
+    });
+
+    pop.querySelector('#tdl-autoclose-cb')?.addEventListener('change', (e) => {
+      ctx.sendToBackend({ type: 'save_config', patch: { autocloseEnabled: e.target.checked } });
+    });
+
+    const drawBlocks = (q = '') => {
+      const listEl = pop.querySelector('#tdl-blk-list');
+      if (!listEl) return;
+      const query = q.trim().toLowerCase();
+      const filtered = blocks.filter(b => !query || b.name.toLowerCase().includes(query));
+      if (!filtered.length) {
+        listEl.innerHTML = `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:10px;">No preset blocks found.</div>`;
+        return;
+      }
+      listEl.innerHTML = filtered.map(b => {
+        const dotColor = b.flag ? (b.flag.severity === 'high' ? '#ef4444' : '#f59e0b') : '';
+        return `
+          <div class="tdl-row" style="padding:5px 8px;">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
+              ${dotColor ? `<span class="tdl-dot" style="background:${dotColor};" title="${esc(b.flag.reason)}"></span>` : ''}
+              <span style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(b.name)}</span>
+            </div>
+            <span style="font-size:10px;color:var(--tdl-muted);flex-shrink:0;">${fmtTok(b.tokens)}</span>
+            <label class="tdl-switch">
+              <input type="checkbox" class="tdl-blk-cb" data-bid="${esc(b.id)}" ${b.enabled ? 'checked' : ''}>
+              <span class="tdl-slider"></span>
+            </label>
+          </div>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('.tdl-blk-cb').forEach(cb => {
+        cb.addEventListener('change', () => {
+          ctx.sendToBackend({ type: 'toggle_block', blockId: cb.dataset.bid, enabled: cb.checked });
+        });
+      });
+    };
+
+    pop.querySelector('#tdl-blk-filter')?.addEventListener('input', e => drawBlocks(e.target.value));
+    drawBlocks('');
+  }
+
   // === 3. One-Turn Nudge + Sticky OOC + Folder Templates + Silent Director Anti-Slop ===
   function renderNudgePop(pop) {
     const cfg = state?.config || {};
@@ -1608,8 +1915,66 @@ export function setup(ctx) {
     }
   }
 
-  // === 4. Quick Character Switcher (Folders + Favorites Tab) ===
+  // === 4. Quick Character Switcher (Folders + Favorites Tab + Per-Char Chat Folder) ===
+  async function openSpecificChat(chatId) {
+    closePop();
+    try {
+      await ctx.host?.surfaces?.invoke?.({ kind: 'route', id: '/chat/:chatId' }, { chatId });
+      return;
+    } catch {}
+    try {
+      location.href = `/chat/${encodeURIComponent(chatId)}`;
+    } catch {}
+  }
+
   function renderCharsPop(pop) {
+    if (viewingCharFolder) {
+      const f = viewingCharFolder;
+      pop.innerHTML = `
+        <div class="tdl-pop-head">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+            <button type="button" class="tdl-btn" id="tdl-cf-back" style="padding:3px 7px;font-size:10.5px;">← Back</button>
+            <span class="tdl-pop-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.name)} · Chats</span>
+          </div>
+          <button type="button" class="tdl-btn primary" id="tdl-cf-new" style="padding:3px 8px;font-size:10.5px;">+ New</button>
+        </div>
+        <div class="tdl-pop-body">
+          ${f.loading
+            ? `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:16px;">Loading chat folder...</div>`
+            : !f.chats.length
+              ? `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:16px;">No saved chats for ${esc(f.name)} yet.</div>`
+              : `<div style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto;">
+                  ${f.chats.map(ch => `
+                    <button type="button" class="tdl-char-card tdl-open-chat-row" data-chatid="${esc(ch.id)}" style="flex-direction:column;align-items:stretch;gap:3px;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                        <span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.title)}</span>
+                        <span style="font-size:10px;color:var(--tdl-muted);flex-shrink:0;">${ch.messageCount ? `${ch.messageCount} msgs` : ''}${ch.updatedAt ? ` · ${fmtShortDate(ch.updatedAt)}` : ''}</span>
+                      </div>
+                      ${ch.preview ? `<div style="font-size:10.5px;color:var(--tdl-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.preview)}</div>` : ''}
+                    </button>
+                  `).join('')}
+                </div>`
+          }
+        </div>
+      `;
+
+      pop.querySelector('#tdl-cf-back')?.addEventListener('click', () => {
+        viewingCharFolder = null;
+        renderCharsPop(pop);
+      });
+
+      pop.querySelector('#tdl-cf-new')?.addEventListener('click', async () => {
+        const cid = f.id;
+        closePop();
+        await ctx.host?.surfaces?.invoke?.({ kind: 'entity_action', id: 'character_chat' }, { characterId: cid, mode: 'new' });
+      });
+
+      pop.querySelectorAll('.tdl-open-chat-row').forEach(btn => {
+        btn.addEventListener('click', () => openSpecificChat(btn.dataset.chatid));
+      });
+      return;
+    }
+
     const favCount = charactersCache.filter(c => c.isFavorite).length;
 
     pop.innerHTML = `
@@ -1642,6 +2007,7 @@ export function setup(ctx) {
           <div style="font-size:10.5px;color:var(--tdl-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc((c.tags || []).join(' · ') || c.creator || 'Character')}</div>
         </div>
         <button type="button" class="tdl-star-btn ${c.isFavorite ? 'fav' : ''}" data-fav-cid="${esc(c.id)}" title="${c.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}">${c.isFavorite ? '★' : '☆'}</button>
+        <button type="button" class="tdl-btn tdl-char-folder" data-cid="${esc(c.id)}" data-cname="${esc(c.name)}" style="padding:5px 7px;" title="Open chat folder">${ICONS.folder}</button>
         <button type="button" class="tdl-btn tdl-char-new" data-cid="${esc(c.id)}" title="Start new chat">+ New</button>
       </div>
     `;
@@ -1658,9 +2024,23 @@ export function setup(ctx) {
         });
       });
 
+      container.querySelectorAll('.tdl-char-folder').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          viewingCharFolder = {
+            id: btn.dataset.cid,
+            name: btn.dataset.cname || 'Character',
+            loading: true,
+            chats: [],
+          };
+          renderCharsPop(pop);
+          ctx.sendToBackend({ type: 'list_char_chats', characterId: btn.dataset.cid });
+        });
+      });
+
       container.querySelectorAll('.tdl-char-card').forEach(card => {
         card.addEventListener('click', async (e) => {
-          if (e.target.closest('.tdl-char-new') || e.target.closest('.tdl-star-btn')) return;
+          if (e.target.closest('.tdl-char-new') || e.target.closest('.tdl-star-btn') || e.target.closest('.tdl-char-folder')) return;
           closePop();
           await ctx.host?.surfaces?.invoke?.({ kind: 'entity_action', id: 'character_chat' }, { characterId: card.dataset.cid, mode: 'latest' });
         });
@@ -1703,7 +2083,6 @@ export function setup(ctx) {
         return;
       }
 
-      // Group by folder (alphabetical, with Uncategorized last)
       const groups = new Map();
       for (const c of filtered) {
         const f = c.folder || 'Uncategorized';
@@ -1946,7 +2325,14 @@ export function setup(ctx) {
     } else if (msg.type === 'characters_list') {
       charactersCache = msg.characters || [];
       const pop = rootEl?.querySelector('#tdl-pop');
-      if (pop && activePop === 'chars') renderCharsPop(pop);
+      if (pop && activePop === 'chars' && !viewingCharFolder) renderCharsPop(pop);
+    } else if (msg.type === 'char_chats_list') {
+      if (viewingCharFolder && viewingCharFolder.id === msg.characterId) {
+        viewingCharFolder.loading = false;
+        viewingCharFolder.chats = msg.chats || [];
+        const pop = rootEl?.querySelector('#tdl-pop');
+        if (pop && activePop === 'chars') renderCharsPop(pop);
+      }
     } else if (msg.type === 'favorite_updated') {
       const target = charactersCache.find(c => c.id === msg.characterId);
       if (target) target.isFavorite = Boolean(msg.isFavorite);
@@ -1993,4 +2379,4 @@ export function teardown() {
   cleanupFns = [];
   document.getElementById(RAIL_ID)?.remove();
   document.getElementById(EXPAND_ID)?.remove();
-                                                     }
+  }
