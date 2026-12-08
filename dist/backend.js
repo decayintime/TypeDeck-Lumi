@@ -157,7 +157,6 @@ function normalizeMessages(messages) {
   });
 }
 
-// Deep recursive numeric key scanner (finds nested maxContext, max_tokens, temperature, etc.)
 function findNumericDeep(root, keyRegex, minVal = -Infinity, maxVal = Infinity, maxDepth = 4) {
   const visited = new Set();
   const walk = (obj, path, depth) => {
@@ -535,7 +534,7 @@ function matchSentBlockToPreset(sentContent, presetBlocks) {
   return null;
 }
 
-// === Safe Dual-Scope Preset Helpers (User-Scoped First, Operator Fallback) ===
+// === Safe Dual-Scope Preset Helpers ===
 async function safePresetGet(presetId, userId) {
   if (!presetId || !spindle.presets?.get) return null;
   try {
@@ -789,6 +788,47 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
     chatId,
     config: cfg,
     ephemeralNudge: st.ephemeralNudge,
+    lastActivityAt: st.lastActivityAt,
+    telemetry: st.telemetry,
+    analysis: enrichedAnalysis,
+    breakdown: st.breakdown,
+    duplicates,
+    flaggedBlockIds,
+    activePresetId: preset?.id || null,
+    activePresetName: preset?.name || 'No Preset',
+    presets: presetsList,
+    sampler: {
+      temperature: sampler.temperature,
+      max_context: sampler.max_context,
+      max_tokens: sampler.max_tokens,
+      top_p: sampler.top_p,
+      min_p: sampler.min_p,
+      frequency_penalty: sampler.frequency_penalty,
+      presence_penalty: sampler.presence_penalty,
+    },
+    blocks: blocks.map(b => ({
+      id: b.id,
+      name: b.name,
+      role: b.role,
+      enabled: b.enabled,
+      tokens: b.tokens,
+      flag: flaggedBlockIds[b.id] || null,
+    })),
+    sentBlocks,
+    debugInfo: {
+      activeSource,
+      ctxHit: sampler.max_context_hit ? `${sampler.max_context_hit.section}.${sampler.max_context_hit.path.join('.')}` : 'fallback',
+      paramKeys: preset?.parameters ? Object.keys(preset.parameters).slice(0, 12) : [],
+      drawerTabIds: drawerTabs.map(t => t.id).slice(0, 12),
+    },
+  };
+}
+
+async function pushSnapshot(userId, chatIdOverride = null, presetIdOverride = null) {
+  const snap = await buildFullSnapshot(userId, chatIdOverride, presetIdOverride);
+  spindle.sendToFrontend(snap, userId);
+}
+
 function composeAntiSlopText(cfg) {
   const strength = cfg.antiSlopStrength || 'strict';
   const parts = [];
@@ -990,9 +1030,17 @@ spindle.onFrontendMessage(async (payload, userId) => {
         const warmOpts = {
           messages: warmMessages,
           parameters: { max_tokens: 1 },
+          ...(userId ? { userId } : {}),
         };
-        if (userId) warmOpts.userId = userId;
-        await spindle.generate.quiet(warmOpts);
+        try {
+          await spindle.generate.quiet(warmOpts);
+        } catch (err) {
+          if (userId && /userId/i.test(String(err?.message || ''))) {
+            await spindle.generate.quiet({ messages: warmMessages, parameters: { max_tokens: 1 } }, userId);
+          } else {
+            throw err;
+          }
+        }
         st.lastActivityAt = Date.now();
         spindle.toast?.success?.('Prompt cache warmed (1-token ping).', userId);
         spindle.sendToFrontend({ type: 'warm_done', ok: true, lastActivityAt: st.lastActivityAt }, userId);
@@ -1103,7 +1151,6 @@ spindle.onFrontendMessage(async (payload, userId) => {
           res = await spindle.characters.list({ limit: 300, offset: 0 });
         }
 
-        // Attempt to fetch folder names if Lumiverse exposes a folders API
         const folderMap = new Map();
         try {
           const fApi = spindle.folders?.list || spindle.characters?.listFolders;
@@ -1143,6 +1190,53 @@ spindle.onFrontendMessage(async (payload, userId) => {
           };
         });
         spindle.sendToFrontend({ type: 'characters_list', characters: list }, userId);
+        break;
+      }
+
+      case 'list_char_chats': {
+        const charId = String(payload.characterId || '');
+        if (!charId) return;
+        let chatsRaw = [];
+        try {
+          const listApi = spindle.chats?.list || spindle.chat?.list;
+          if (typeof listApi === 'function') {
+            let res = null;
+            const attempts = [
+              { character_id: charId, limit: 100, offset: 0, ...(userId ? { userId } : {}) },
+              { characterId: charId, limit: 100, offset: 0, ...(userId ? { userId } : {}) },
+              { limit: 200, offset: 0, ...(userId ? { userId } : {}) },
+              { limit: 200, offset: 0 },
+            ];
+            for (const opts of attempts) {
+              try {
+                res = await listApi(opts);
+                const arr = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+                if (arr.length) {
+                  chatsRaw = arr;
+                  break;
+                }
+              } catch {}
+            }
+          }
+        } catch {}
+
+        const filtered = chatsRaw
+          .filter(ch => {
+            if (!ch) return false;
+            const cid = String(ch.character_id || ch.characterId || ch.character?.id || '');
+            return !cid || cid === charId;
+          })
+          .map(ch => ({
+            id: String(ch.id || ch.chat_id || ''),
+            title: String(ch.title || ch.name || 'Untitled Chat').trim() || 'Untitled Chat',
+            messageCount: Number(ch.message_count ?? ch.messageCount ?? ch.messages?.length ?? 0),
+            updatedAt: Number(ch.updated_at || ch.updatedAt || ch.last_message_at || ch.created_at || 0),
+            preview: String(ch.last_message_preview || ch.lastMessagePreview || ch.preview || '').replace(/\s+/g, ' ').trim().slice(0, 90),
+          }))
+          .filter(ch => ch.id)
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+
+        spindle.sendToFrontend({ type: 'char_chats_list', characterId: charId, chats: filtered }, userId);
         break;
       }
 
