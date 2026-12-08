@@ -11,148 +11,217 @@ const AUTOCLOSE_PAIRS = {
 };
 const AUTOCLOSE_CLOSERS = new Set(Object.values(AUTOCLOSE_PAIRS));
 
+const ICONS = {
+  bolt: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+  flame: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>',
+  sparkle: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>',
+  sliders: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
+  users: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  chevron: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+};
+
 const CSS_TEXT = `
 :root {
-  --tdl-bg: color-mix(in srgb, var(--color-surface, var(--bg-secondary, #12141a)) 72%, transparent);
-  --tdl-panel: color-mix(in srgb, var(--color-surface, var(--bg-primary, #12141a)) 88%, transparent);
-  --tdl-card: color-mix(in srgb, var(--color-text, var(--text-primary, #e5e7eb)) 6%, transparent);
-  --tdl-hover: color-mix(in srgb, var(--color-text, var(--text-primary, #e5e7eb)) 12%, transparent);
-  --tdl-border: color-mix(in srgb, var(--color-border, var(--border-color, #ffffff)) 22%, transparent);
+  --tdl-base: var(--color-surface, var(--bg-primary, #0e1015));
   --tdl-text: var(--color-text, var(--text-primary, #e5e7eb));
-  --tdl-muted: color-mix(in srgb, var(--tdl-text) 62%, transparent);
-  --tdl-accent: var(--color-accent, var(--accent-primary, #a78bfa));
+  --tdl-muted: color-mix(in srgb, var(--tdl-text) 58%, transparent);
+  --tdl-accent: var(--color-accent, var(--accent-primary, #c4b5fd));
+  --tdl-dock: color-mix(in srgb, var(--tdl-base) 68%, transparent);
+  --tdl-panel: color-mix(in srgb, var(--tdl-base) 88%, transparent);
+  --tdl-card: color-mix(in srgb, var(--tdl-text) 5%, transparent);
+  --tdl-hover: color-mix(in srgb, var(--tdl-text) 11%, transparent);
+  --tdl-border: color-mix(in srgb, var(--color-border, var(--border-color, #ffffff)) 18%, transparent);
+  --tdl-border-soft: color-mix(in srgb, var(--tdl-text) 9%, transparent);
   --tdl-blur: blur(14px) saturate(135%);
 }
 
 #${RAIL_ID} {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   width: 100%;
-  margin-bottom: 6px;
+  max-width: 100%;
+  flex: 0 0 auto;
+  margin-bottom: 5px;
   font-family: inherit;
   color: var(--tdl-text);
-  z-index: 30;
+  z-index: 35;
   box-sizing: border-box;
 }
 
-.tdl-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 11px;
-  background: var(--tdl-bg);
-  backdrop-filter: var(--tdl-blur);
-  -webkit-backdrop-filter: var(--tdl-blur);
-  border: 1px solid var(--tdl-border);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
-  transition: all 0.18s ease;
-  flex-wrap: nowrap;
-  overflow: hidden;
-}
-
-#${RAIL_ID}.zen .tdl-bar {
-  padding: 0;
-  height: 5px;
-  border-radius: 999px;
-  cursor: pointer;
-  border-color: transparent;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--tdl-accent) 40%, transparent);
-}
-#${RAIL_ID}.zen .tdl-bar > *:not(.tdl-zen-hairline) {
-  display: none !important;
-}
+/* Zen Hairline Mode */
 .tdl-zen-hairline {
   display: none;
   width: 100%;
-  height: 100%;
-  background: var(--tdl-hover);
-  position: relative;
-  overflow: hidden;
+  height: 5px;
   border-radius: 999px;
-}
-#${RAIL_ID}.zen .tdl-zen-hairline {
-  display: flex;
+  background: var(--tdl-hover);
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--tdl-accent) 45%, transparent);
 }
 .tdl-zen-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--tdl-accent), #34d399);
   transition: width 0.25s ease;
 }
+#${RAIL_ID}.zen .tdl-zen-hairline { display: flex; }
+#${RAIL_ID}.zen .tdl-ctx-bar,
+#${RAIL_ID}.zen .tdl-dock,
+#${RAIL_ID}.zen .tdl-popover { display: none !important; }
 
-.tdl-ctx-btn {
+/* Full-Width Sleek Progress Bar (matches ST TypeDeck) */
+.tdl-ctx-bar {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  border: none;
-  padding: 2px 4px;
-  color: inherit;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: var(--tdl-dock);
+  backdrop-filter: var(--tdl-blur);
+  -webkit-backdrop-filter: var(--tdl-blur);
+  border: 1px solid var(--tdl-border-soft);
+  color: var(--tdl-text);
   cursor: pointer;
-  border-radius: 7px;
-  text-align: left;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
-.tdl-ctx-btn:hover { background: var(--tdl-hover); }
+.tdl-ctx-bar:hover {
+  border-color: var(--tdl-border);
+  background: var(--tdl-panel);
+}
 
-.tdl-track {
-  position: relative;
+.tdl-ctx-track {
   flex: 1;
-  min-width: 44px;
-  height: 6px;
+  height: 4px;
+  min-width: 60px;
   border-radius: 999px;
   background: var(--tdl-hover);
   overflow: hidden;
   display: flex;
 }
-.tdl-fill {
+.tdl-ctx-fill {
   height: 100%;
   background: var(--tdl-accent);
-  transition: width 0.22s ease;
+  border-radius: 999px 0 0 999px;
+  transition: width 0.25s ease, background 0.25s ease;
 }
-.tdl-fill.warn { background: #f59e0b; }
-.tdl-fill.danger { background: #ef4444; }
+.tdl-ctx-fill.warn { background: #f59e0b; }
+.tdl-ctx-fill.danger { background: #ef4444; }
 .tdl-draft-fill {
   height: 100%;
-  background: color-mix(in srgb, var(--tdl-accent) 45%, #38bdf8);
-  opacity: 0.65;
+  background: #38bdf8;
+  opacity: 0.72;
   transition: width 0.15s ease;
 }
 
-.tdl-ctx-label {
+.tdl-ctx-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tdl-ctx-text {
   font-size: 10.5px;
   font-weight: 600;
-  white-space: nowrap;
+  color: var(--tdl-text);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .tdl-draft-delta {
   color: #38bdf8;
   font-weight: 700;
 }
+.tdl-cache-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.tdl-cache-pill.healthy {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #86efac;
+}
+.tdl-cache-pill.mid,
+.tdl-cache-pill.rolling {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+}
+.tdl-cache-pill.early {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
 
-.tdl-pill {
+/* Slim Minimal Icon Dock Row */
+.tdl-dock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  padding: 3px 6px;
+  border-radius: 10px;
+  background: var(--tdl-dock);
+  backdrop-filter: var(--tdl-blur);
+  -webkit-backdrop-filter: var(--tdl-blur);
+  border: 1px solid var(--tdl-border-soft);
+  box-sizing: border-box;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tdl-dock::-webkit-scrollbar { display: none; }
+
+.tdl-dock-left,
+.tdl-dock-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.tdl-icon-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 3px 7px;
-  border-radius: 8px;
-  border: 1px solid var(--tdl-border);
-  background: var(--tdl-card);
-  color: var(--tdl-text);
+  min-width: 30px;
+  height: 27px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tdl-muted);
   font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  flex-shrink: 0;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
-.tdl-pill:hover, .tdl-pill.active {
+.tdl-icon-btn:hover,
+.tdl-icon-btn.active {
   background: var(--tdl-hover);
-  border-color: var(--tdl-accent);
+  border-color: var(--tdl-border);
+  color: var(--tdl-text);
 }
-.tdl-pill.healthy { color: #86efac; border-color: rgba(34, 197, 94, 0.35); }
-.tdl-pill.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); }
-.tdl-pill.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+.tdl-icon-btn.warm-ok { color: #86efac; }
+.tdl-icon-btn.warm-cold { color: #fcd34d; }
+
+.tdl-telem {
+  font-size: 10px;
+  color: var(--tdl-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
 .tdl-dot {
   width: 6px;
   height: 6px;
@@ -160,32 +229,30 @@ const CSS_TEXT = `
   display: inline-block;
   flex-shrink: 0;
 }
-
-.tdl-telem {
-  font-size: 10px;
-  color: var(--tdl-muted);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  display: none;
-}
-@media (min-width: 640px) {
-  .tdl-telem { display: inline-flex; align-items: center; gap: 4px; }
+.tdl-badge-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
 }
 
-/* Inline Glass Popover */
+/* Frosted Glass Popover (matches ST TypeDeck) */
 .tdl-popover {
   display: none;
   width: 100%;
-  max-height: 58vh;
-  margin-bottom: 6px;
+  max-height: 60dvh;
+  margin-bottom: 2px;
   border-radius: 13px;
   background: var(--tdl-panel);
   backdrop-filter: var(--tdl-blur);
   -webkit-backdrop-filter: var(--tdl-blur);
   border: 1px solid var(--tdl-border);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
   overflow: hidden;
   flex-direction: column;
+  box-sizing: border-box;
 }
 .tdl-popover.open { display: flex; }
 
@@ -194,24 +261,162 @@ const CSS_TEXT = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--tdl-border);
+  padding: 9px 12px 7px 12px;
+  border-bottom: 1px solid var(--tdl-border-soft);
   flex-shrink: 0;
 }
 .tdl-pop-title {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--tdl-muted);
 }
 .tdl-pop-body {
-  padding: 10px 12px;
+  padding: 9px 12px 12px 12px;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-sizing: border-box;
 }
+
+/* Context Breakdown (Ryse-style) */
+.tdl-bd-bar {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--tdl-hover);
+  border: 1px solid var(--tdl-border-soft);
+  gap: 1px;
+}
+.tdl-bd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+.tdl-bd-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  min-width: 0;
+}
+.tdl-bd-lbl {
+  color: var(--tdl-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+.tdl-bd-val {
+  color: var(--tdl-text);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tdl-bd-pct {
+  color: var(--tdl-muted);
+  font-weight: 400;
+  font-size: 10px;
+}
+
+/* Accordion (matches ST TypeDeck) */
+.tdl-acc {
+  border-radius: 9px;
+  border: 1px solid var(--tdl-border-soft);
+  background: var(--tdl-card);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.tdl-acc-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  color: var(--tdl-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.tdl-acc-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.tdl-caret {
+  font-size: 9px;
+  color: var(--tdl-muted);
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+.tdl-acc.open .tdl-caret { transform: rotate(90deg); }
+.tdl-acc-body {
+  display: none;
+  padding: 7px 9px 9px 9px;
+  border-top: 1px solid var(--tdl-border-soft);
+  flex-direction: column;
+  gap: 6px;
+}
+.tdl-acc.open .tdl-acc-body { display: flex; }
+
+.tdl-count-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--tdl-hover);
+  color: var(--tdl-text);
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+/* Status & Warmer Cards */
+.tdl-card {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--tdl-border-soft);
+  background: var(--tdl-card);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tdl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--tdl-card);
+  border: 1px solid var(--tdl-border-soft);
+  flex-shrink: 0;
+}
+.tdl-status-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: var(--tdl-hover);
+  color: var(--tdl-text);
+}
+.tdl-status-badge.healthy { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+.tdl-status-badge.mid,
+.tdl-status-badge.rolling { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+.tdl-status-badge.early { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
 
 .tdl-input, .tdl-select, .tdl-textarea {
   width: 100%;
@@ -225,23 +430,13 @@ const CSS_TEXT = `
   font-family: inherit;
   outline: none;
 }
+.tdl-select option { background: var(--tdl-base); color: var(--tdl-text); }
 .tdl-textarea { min-height: 70px; resize: vertical; line-height: 1.45; }
 .tdl-input:focus, .tdl-select:focus, .tdl-textarea:focus { border-color: var(--tdl-accent); }
 
-.tdl-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--tdl-card);
-  border: 1px solid var(--tdl-border);
-}
-
 .tdl-btn {
   padding: 5px 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--tdl-border);
   background: var(--tdl-card);
   color: var(--tdl-text);
@@ -254,28 +449,6 @@ const CSS_TEXT = `
   background: var(--tdl-accent);
   color: #0b0d12;
   border-color: var(--tdl-accent);
-}
-
-.tdl-bd-bar {
-  display: flex;
-  width: 100%;
-  height: 8px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--tdl-hover);
-  gap: 1px;
-}
-.tdl-bd-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px 10px;
-  margin-top: 6px;
-}
-.tdl-bd-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
 }
 
 .tdl-switch {
@@ -291,7 +464,7 @@ const CSS_TEXT = `
   inset: 0;
   border-radius: 999px;
   background: var(--tdl-hover);
-  border: 1px solid var(--tdl-border);
+  border: 1px solid var(--tdl-border-soft);
   cursor: pointer;
   transition: background 0.16s ease;
 }
@@ -321,12 +494,13 @@ const CSS_TEXT = `
   gap: 9px;
   padding: 7px 9px;
   border-radius: 9px;
-  border: 1px solid var(--tdl-border);
+  border: 1px solid var(--tdl-border-soft);
   background: var(--tdl-card);
   width: 100%;
   text-align: left;
   color: var(--tdl-text);
   cursor: pointer;
+  box-sizing: border-box;
 }
 .tdl-char-card:hover { background: var(--tdl-hover); border-color: var(--tdl-accent); }
 .tdl-char-avatar {
@@ -337,11 +511,12 @@ const CSS_TEXT = `
   background: var(--tdl-hover);
   flex-shrink: 0;
 }
+
 .tdl-credit {
   text-align: center;
   font-size: 10.5px;
   color: var(--tdl-muted);
-  padding-top: 4px;
+  padding-top: 2px;
 }
 .tdl-credit a {
   color: var(--tdl-accent);
@@ -387,7 +562,6 @@ export function setup(ctx) {
   let rootEl = null;
   let observer = null;
 
-  // Inject theme-aware glass styles
   if (!document.getElementById(STYLE_ID)) {
     const styleEl = document.createElement('style');
     styleEl.id = STYLE_ID;
@@ -406,10 +580,32 @@ export function setup(ctx) {
     );
   }
 
-  function findComposerContainer() {
+  // Walk up past any horizontal flex/grid row (paperclip + textarea + send)
+  // so TypeDeck always spans 100% full width ABOVE the composer.
+  function findComposerMountTarget() {
     const ta = findComposerTextarea();
     if (!ta) return null;
-    return ta.closest('form') || ta.closest('[class*="composer"]') || ta.parentElement;
+
+    let node = ta;
+    let best = null;
+
+    for (let i = 0; i < 9 && node && node.parentElement && node.parentElement !== document.body; i++) {
+      const parent = node.parentElement;
+      const pStyle = getComputedStyle(parent);
+      const isRowFlex = pStyle.display.includes('flex') && pStyle.flexDirection.startsWith('row');
+      const isMultiColGrid = pStyle.display.includes('grid') && pStyle.gridTemplateColumns.trim().split(/\s+/).length > 1;
+
+      if (!isRowFlex && !isMultiColGrid) {
+        best = node;
+        const rect = node.getBoundingClientRect();
+        if (rect.width >= Math.min(window.innerWidth * 0.7, 420)) {
+          break;
+        }
+      }
+      node = parent;
+    }
+
+    return best && best.parentElement ? best : ta.closest('form') || ta.parentElement;
   }
 
   function getActiveChatId() {
@@ -419,34 +615,45 @@ export function setup(ctx) {
 
   function ensureMounted() {
     if (rootEl && document.body.contains(rootEl)) return;
-    const host = findComposerContainer();
-    if (!host || !host.parentElement) return;
+    const target = findComposerMountTarget();
+    if (!target || !target.parentElement) return;
 
     rootEl = document.createElement('div');
     rootEl.id = RAIL_ID;
     rootEl.innerHTML = `
       <div class="tdl-popover" id="tdl-pop"></div>
-      <div class="tdl-bar" id="tdl-bar">
-        <div class="tdl-zen-hairline" id="tdl-zen-hairline" title="Click to expand TypeDeck Lumi">
-          <div class="tdl-zen-fill" id="tdl-zen-fill" style="width:0%;"></div>
+
+      <div class="tdl-zen-hairline" id="tdl-zen-hairline" title="Tap to expand TypeDeck Lumi">
+        <div class="tdl-zen-fill" id="tdl-zen-fill" style="width:0%;"></div>
+      </div>
+
+      <button type="button" class="tdl-ctx-bar" id="tdl-ctx-btn" title="Tap for Context & Prompt Analyzer · Double-tap for Zen Mode">
+        <div class="tdl-ctx-track">
+          <div class="tdl-ctx-fill" id="tdl-fill" style="width:0%;"></div>
+          <div class="tdl-draft-fill" id="tdl-draft-fill" style="width:0%;"></div>
         </div>
-        <button type="button" class="tdl-ctx-btn" id="tdl-ctx-btn" title="Open Prompt & Context Analyzer (double-click to toggle Zen Mode)">
-          <div class="tdl-track">
-            <div class="tdl-fill" id="tdl-fill" style="width:0%;"></div>
-            <div class="tdl-draft-fill" id="tdl-draft-fill" style="width:0%;"></div>
-          </div>
-          <span class="tdl-ctx-label" id="tdl-ctx-label">0 / 32k</span>
-        </button>
-        <span class="tdl-telem" id="tdl-telem"></span>
-        <button type="button" class="tdl-pill" id="tdl-warm-btn" title="Tap: Warm cache (1 tok) · Right-click / Long-press: TTL & Zen">🔥 5:00</button>
-        <button type="button" class="tdl-pill" id="tdl-nudge-btn" title="One-Turn Director Nudge & Anti-Slop">+ Nudge</button>
-        <button type="button" class="tdl-pill" id="tdl-preset-btn" title="Quick Preset, Samplers & Block Toggles">🎛</button>
-        <button type="button" class="tdl-pill" id="tdl-char-btn" title="Quick Character Switcher">👥</button>
-        <button type="button" class="tdl-pill" id="tdl-zen-btn" title="Collapse to Zen Hairline">▾</button>
+        <div class="tdl-ctx-meta">
+          <span class="tdl-ctx-text" id="tdl-ctx-label">0 / 32k (0%)</span>
+          <span class="tdl-cache-pill" id="tdl-cache-pill" style="display:none;"></span>
+        </div>
+      </button>
+
+      <div class="tdl-dock" id="tdl-dock">
+        <div class="tdl-dock-left">
+          <button type="button" class="tdl-icon-btn" id="tdl-ana-btn" title="Context & Prompt Analyzer">${ICONS.bolt}</button>
+          <button type="button" class="tdl-icon-btn" id="tdl-warm-btn" title="Tap: Warm cache (1 tok) · Right-click / Long-press: TTL & Zen">${ICONS.flame}<span id="tdl-warm-lbl">5m</span></button>
+          <button type="button" class="tdl-icon-btn" id="tdl-nudge-btn" title="One-Turn Nudge & Anti-Slop">${ICONS.sparkle}<span>Nudge</span></button>
+          <button type="button" class="tdl-icon-btn" id="tdl-preset-btn" title="Quick Preset, Samplers & Block Toggles">${ICONS.sliders}</button>
+          <button type="button" class="tdl-icon-btn" id="tdl-char-btn" title="Quick Character Switcher">${ICONS.users}</button>
+        </div>
+        <div class="tdl-dock-right">
+          <span class="tdl-telem" id="tdl-telem"></span>
+          <button type="button" class="tdl-icon-btn" id="tdl-zen-btn" title="Collapse to Zen Hairline">${ICONS.chevron}</button>
+        </div>
       </div>
     `;
 
-    host.parentElement.insertBefore(rootEl, host);
+    target.parentElement.insertBefore(rootEl, target);
     bindRailEvents();
     renderRail();
   }
@@ -455,14 +662,16 @@ export function setup(ctx) {
     const minsSetting = Math.max(1, Number(state?.config?.ttlMinutes || 5));
     const ttlMs = minsSetting * 60 * 1000;
     const last = state?.lastActivityAt;
-    if (!last) return { label: `Idle (${minsSetting}m)`, cls: '' };
+    if (!last) return { short: `${minsSetting}m`, full: `Idle (${minsSetting}m TTL)`, cls: '' };
     const left = ttlMs - (Date.now() - last);
-    if (left <= 0) return { label: 'Cold', cls: 'warn' };
+    if (left <= 0) return { short: 'Cold', full: `Likely expired (>${minsSetting}m idle)`, cls: 'warm-cold' };
     const m = Math.floor(left / 60000);
     const s = Math.floor((left % 60000) / 1000);
+    const ts = `${m}:${String(s).padStart(2, '0')}`;
     return {
-      label: `${m}:${String(s).padStart(2, '0')}`,
-      cls: left < 45000 ? 'warn' : 'healthy',
+      short: ts,
+      full: `Warm (~${ts} left)`,
+      cls: left < 45000 ? 'warm-cold' : 'warm-ok',
     };
   }
 
@@ -475,13 +684,16 @@ export function setup(ctx) {
     const used = Math.max(0, Number(state?.breakdown?.totalUsed || 0));
     const usedPct = Math.min(100, (used / max) * 100);
     const draftPct = Math.min(100 - usedPct, (draftTokens / max) * 100);
+    const totalPctInt = Math.min(100, Math.round(usedPct));
 
     const fillEl = rootEl.querySelector('#tdl-fill');
     const draftFillEl = rootEl.querySelector('#tdl-draft-fill');
     const zenFillEl = rootEl.querySelector('#tdl-zen-fill');
     const labelEl = rootEl.querySelector('#tdl-ctx-label');
+    const cachePill = rootEl.querySelector('#tdl-cache-pill');
     const telemEl = rootEl.querySelector('#tdl-telem');
     const warmBtn = rootEl.querySelector('#tdl-warm-btn');
+    const warmLbl = rootEl.querySelector('#tdl-warm-lbl');
     const nudgeBtn = rootEl.querySelector('#tdl-nudge-btn');
     const presetBtn = rootEl.querySelector('#tdl-preset-btn');
 
@@ -494,8 +706,20 @@ export function setup(ctx) {
     if (zenFillEl) zenFillEl.style.width = `${Math.min(100, usedPct + draftPct).toFixed(1)}%`;
 
     if (labelEl) {
+      const prefix = state?.breakdown?.isExact ? '' : '~';
       const deltaHtml = draftTokens > 0 ? ` <span class="tdl-draft-delta">+${fmtTok(draftTokens)}</span>` : '';
-      labelEl.innerHTML = `${fmtTok(used)}${deltaHtml} / ${fmtTok(max)}`;
+      labelEl.innerHTML = `${prefix}${fmtTok(used)}${deltaHtml} / ${fmtTok(max)} (${totalPctInt}%)`;
+    }
+
+    if (cachePill) {
+      const a = state?.analysis;
+      if (a && a.cachedPct != null) {
+        cachePill.textContent = `Cache ${a.cachedPct}%`;
+        cachePill.className = `tdl-cache-pill ${a.status || 'healthy'}`;
+        cachePill.style.display = 'inline-flex';
+      } else {
+        cachePill.style.display = 'none';
+      }
     }
 
     if (telemEl) {
@@ -503,37 +727,54 @@ export function setup(ctx) {
       const parts = [];
       if (t?.ttftMs != null) parts.push(`${(t.ttftMs / 1000).toFixed(1)}s`);
       if (t?.tps != null) parts.push(`${t.tps} t/s`);
-      if (state?.analysis?.cachedPct != null) parts.push(`Cache ${state.analysis.cachedPct}%`);
       telemEl.textContent = parts.join(' · ');
     }
 
-    if (warmBtn) {
+    if (warmBtn && warmLbl) {
       const ttl = getTtlInfo();
-      warmBtn.textContent = `🔥 ${ttl.label}`;
-      warmBtn.className = `tdl-pill ${ttl.cls}`;
+      warmLbl.textContent = ttl.short;
+      warmBtn.className = `tdl-icon-btn ${ttl.cls}`;
     }
 
     if (nudgeBtn) {
       const hasNudge = Boolean((state?.ephemeralNudge || '').trim());
-      const hasAntiSlop = Boolean(cfg.antiSlopEnabled);
-      const dot = hasNudge
-        ? '<span class="tdl-dot" style="background:#38bdf8;"></span>'
-        : hasAntiSlop
-          ? '<span class="tdl-dot" style="background:#34d399;"></span>'
-          : '';
-      nudgeBtn.innerHTML = `${dot}${hasNudge ? 'Nudge Set' : '+ Nudge'}`;
+      const hasSlop = Boolean(cfg.antiSlopEnabled);
       nudgeBtn.classList.toggle('active', activePop === 'nudge' || hasNudge);
+      let dot = nudgeBtn.querySelector('.tdl-badge-dot');
+      if (hasNudge || hasSlop) {
+        if (!dot) {
+          dot = document.createElement('span');
+          dot.className = 'tdl-badge-dot';
+          nudgeBtn.appendChild(dot);
+        }
+        dot.style.background = hasNudge ? '#38bdf8' : '#34d399';
+      } else if (dot) {
+        dot.remove();
+      }
     }
 
     if (presetBtn) {
-      const hasDupes = (state?.duplicates || []).length > 0;
-      presetBtn.innerHTML = hasDupes
-        ? `🎛 <span class="tdl-dot" style="background:#f59e0b;"></span>`
-        : '🎛';
       presetBtn.classList.toggle('active', activePop === 'preset');
+      const hasDupes = (state?.duplicates || []).length > 0;
+      let dot = presetBtn.querySelector('.tdl-badge-dot');
+      if (hasDupes) {
+        if (!dot) {
+          dot = document.createElement('span');
+          dot.className = 'tdl-badge-dot';
+          dot.style.background = '#f59e0b';
+          presetBtn.appendChild(dot);
+        }
+      } else if (dot) {
+        dot.remove();
+      }
     }
 
+    rootEl.querySelector('#tdl-ana-btn')?.classList.toggle('active', activePop === 'analyzer');
     rootEl.querySelector('#tdl-char-btn')?.classList.toggle('active', activePop === 'chars');
+
+    // Live-update TTL inside open analyzer popover
+    const popTtl = rootEl.querySelector('#tdl-pop-ttl');
+    if (popTtl) popTtl.textContent = getTtlInfo().full;
   }
 
   function closePop() {
@@ -566,94 +807,143 @@ export function setup(ctx) {
     }
   }
 
-  // === 1. Prompt & Context Analyzer Popover ===
+  // === 1. Context & Cache Analyzer Popover (Sleek ST-style Accordions) ===
   function renderAnalyzerPop(pop) {
-    const bd = state?.breakdown || { max: 32768, totalUsed: 0, freeTokens: 32768, segments: [] };
+    const bd = state?.breakdown || { max: 32768, totalUsed: 0, freeTokens: 32768, isExact: false, segments: [] };
     const a = state?.analysis;
     const dupes = state?.duplicates || [];
     const sent = state?.sentBlocks || [];
+    const ttl = getTtlInfo();
+    const totalPct = Math.min(100, Math.round((bd.totalUsed / Math.max(1, bd.max)) * 100));
 
     pop.innerHTML = `
       <div class="tdl-pop-head">
-        <span class="tdl-pop-title">Context & Prompt Analyzer</span>
-        <button type="button" class="tdl-btn" id="tdl-open-loom">Open Preset Editor ↗</button>
+        <span class="tdl-pop-title">Context & Cache Analyzer</span>
+        <button type="button" class="tdl-btn" id="tdl-open-loom" style="padding:3px 8px;font-size:10.5px;">Preset ↗</button>
       </div>
       <div class="tdl-pop-body">
         <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+            <span style="font-size:11px;color:var(--tdl-muted);">Context Breakdown (${bd.isExact ? 'Last Prompt' : 'Estimated'})</span>
+            <span style="font-size:11.5px;font-weight:600;">${bd.isExact ? '' : '~'}${fmtTok(bd.totalUsed)} / ${fmtTok(bd.max)} (${totalPct}%)</span>
+          </div>
           <div class="tdl-bd-bar">
             ${bd.segments.map(s => {
-              const w = Math.min(100, (s.tokens / bd.max) * 100);
-              return w > 0.2 ? `<div style="width:${w.toFixed(1)}%;background:${s.color};height:100%;"></div>` : '';
+              const w = Math.min(100, (s.tokens / Math.max(1, bd.max)) * 100);
+              return w > 0.2 ? `<div style="width:${w.toFixed(2)}%;background:${s.color};height:100%;"></div>` : '';
             }).join('')}
           </div>
           <div class="tdl-bd-grid">
-            ${bd.segments.map(s => `
-              <div class="tdl-bd-item">
-                <span class="tdl-dot" style="background:${s.color};"></span>
-                <span style="color:var(--tdl-muted);flex:1;">${esc(s.label)}</span>
-                <b>${fmtTok(s.tokens)}</b>
-              </div>
-            `).join('')}
-            <div class="tdl-bd-item">
+            ${bd.segments.map(s => {
+              const spct = Math.round((s.tokens / Math.max(1, bd.max)) * 100);
+              return `
+                <div class="tdl-bd-row">
+                  <span class="tdl-dot" style="background:${s.color};"></span>
+                  <span class="tdl-bd-lbl">${esc(s.label)}</span>
+                  <span class="tdl-bd-val">${fmtTok(s.tokens)} <span class="tdl-bd-pct">(${spct}%)</span></span>
+                </div>
+              `;
+            }).join('')}
+            <div class="tdl-bd-row">
               <span class="tdl-dot" style="background:rgba(255,255,255,0.22);"></span>
-              <span style="color:var(--tdl-muted);flex:1;">Free Space</span>
-              <b>${fmtTok(bd.freeTokens)}</b>
+              <span class="tdl-bd-lbl">Free Space</span>
+              <span class="tdl-bd-val">${fmtTok(bd.freeTokens)} <span class="tdl-bd-pct">(${Math.round((bd.freeTokens / Math.max(1, bd.max)) * 100)}%)</span></span>
             </div>
           </div>
+        </div>
+
+        <div class="tdl-acc" id="tdl-dup-acc">
+          <button type="button" class="tdl-acc-head" data-acc="tdl-dup-acc">
+            <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Similar / Duplicate Prompts</span></span>
+            <span class="tdl-count-pill" style="${dupes.length ? 'background:rgba(245,158,11,0.22);color:#fcd34d;' : ''}">${dupes.length ? `${dupes.length} found` : 'Clean'}</span>
+          </button>
+          <div class="tdl-acc-body" style="max-height:175px;overflow-y:auto;">
+            ${dupes.length === 0
+              ? `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:6px;">No overlapping enabled blocks detected (≥45%).</div>`
+              : dupes.map(d => `
+                  <div class="tdl-card" style="padding:7px 8px;gap:5px;">
+                    <div style="display:flex;justify-content:space-between;font-size:10.5px;">
+                      <b style="color:${d.severity === 'high' ? '#fca5a5' : '#fcd34d'};">${d.pct}% similar</b>
+                      <span style="color:var(--tdl-muted);">~${fmtTok(d.a.tokens + d.b.tokens)} tok</span>
+                    </div>
+                    <button type="button" class="tdl-btn tdl-jump-prompt" style="text-align:left;display:flex;justify-content:space-between;font-weight:500;">
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.a.name)}</span><span>↗</span>
+                    </button>
+                    <button type="button" class="tdl-btn tdl-jump-prompt" style="text-align:left;display:flex;justify-content:space-between;font-weight:500;">
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.b.name)}</span><span>↗</span>
+                    </button>
+                  </div>
+                `).join('')
+            }
+          </div>
+        </div>
+
+        <div class="tdl-row">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:12px;font-weight:600;">Cache Warmer</div>
+            <div id="tdl-pop-ttl" style="font-size:10.5px;color:var(--tdl-muted);">${esc(ttl.full)}</div>
+          </div>
+          <button type="button" class="tdl-btn primary" id="tdl-pop-warm">🔥 Warm (1 tok)</button>
         </div>
 
         ${a ? `
-          <div class="tdl-row" style="flex-direction:column;align-items:stretch;gap:5px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <b style="font-size:11.5px;">${esc(a.label)}</b>
-              <span style="font-size:11px;font-weight:700;">${a.cachedPct != null ? `${a.cachedPct}% prefix` : '—'}</span>
+          <div class="tdl-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span class="tdl-status-badge ${a.status || ''}">${esc(a.label)}</span>
+              <span style="font-size:11.5px;font-weight:700;">${a.cachedPct != null ? `${a.cachedPct}% prefix` : '— prefix'}</span>
             </div>
-            <div style="font-size:11px;color:var(--tdl-muted);line-height:1.4;">${esc(a.summary)}</div>
-            ${(a.fixes || []).map(f => `<div style="font-size:10.5px;color:var(--tdl-text);">• ${esc(f)}</div>`).join('')}
-            ${a.diff ? `
-              <div style="font-size:10.5px;padding:6px;border-radius:6px;background:rgba(0,0,0,0.22);display:flex;flex-direction:column;gap:4px;">
-                <div><b style="color:#fca5a5;">Before:</b> ${esc(a.diff.before)}</div>
-                <div><b style="color:#86efac;">After:</b> ${esc(a.diff.after)}</div>
-              </div>
-            ` : ''}
+            <div style="font-size:11.5px;color:var(--tdl-muted);line-height:1.42;">${esc(a.summary)}</div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--tdl-muted);padding-top:5px;border-top:1px solid var(--tdl-border-soft);">
+              <span>Blocks matched: <b style="color:var(--tdl-text);">${a.matchedBlocks}/${a.totalBlocks}</b></span>
+              <span>Reusable: <b style="color:var(--tdl-text);">~${fmtTok(a.reusableTokens)}</b></span>
+            </div>
           </div>
-        ` : `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:8px;">Send a message to capture live prompt blocks & cache stability.</div>`}
 
-        <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--tdl-muted);margin-top:2px;">
-          Similar / Duplicate Preset Blocks (${dupes.length})
-        </div>
-        ${dupes.length === 0
-          ? `<div style="font-size:11px;color:var(--tdl-muted);padding:4px 2px;">No overlapping enabled blocks detected (≥45%).</div>`
-          : dupes.map(d => `
-              <div class="tdl-row" style="flex-direction:column;align-items:stretch;gap:4px;">
-                <div style="display:flex;justify-content:space-between;font-size:10.5px;">
-                  <b style="color:${d.severity === 'high' ? '#fca5a5' : '#fcd34d'};">${d.pct}% similar</b>
-                  <span style="color:var(--tdl-muted);">~${fmtTok(d.a.tokens + d.b.tokens)} tok</span>
-                </div>
-                <button type="button" class="tdl-btn tdl-jump-prompt" style="text-align:left;display:flex;justify-content:space-between;">
-                  <span>${esc(d.a.name)}</span><span>↗</span>
-                </button>
-                <button type="button" class="tdl-btn tdl-jump-prompt" style="text-align:left;display:flex;justify-content:space-between;">
-                  <span>${esc(d.b.name)}</span><span>↗</span>
-                </button>
+          ${(a.fixes || []).length ? `
+            <div class="tdl-acc" id="tdl-fix-acc">
+              <button type="button" class="tdl-acc-head" data-acc="tdl-fix-acc">
+                <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>How to Fix (${a.fixes.length})</span></span>
+              </button>
+              <div class="tdl-acc-body">
+                ${a.fixes.map(f => `<div style="font-size:11px;line-height:1.42;">• ${esc(f)}</div>`).join('')}
               </div>
-            `).join('')
-        }
+            </div>
+          ` : ''}
+
+          ${a.diff ? `
+            <div class="tdl-acc" id="tdl-diff-acc">
+              <button type="button" class="tdl-acc-head" data-acc="tdl-diff-acc">
+                <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>First Breakpoint · #${a.breakIdx} (${esc(a.breakRole)})</span></span>
+              </button>
+              <div class="tdl-acc-body">
+                <div style="font-size:11px;line-height:1.4;"><b style="color:#fca5a5;">Before:</b> ${esc(a.diff.before)}</div>
+                <div style="font-size:11px;line-height:1.4;"><b style="color:#86efac;">After:</b> ${esc(a.diff.after)}</div>
+                <button type="button" class="tdl-btn primary tdl-jump-prompt" style="width:100%;margin-top:2px;">↗ Open Preset Editor to Fix</button>
+              </div>
+            </div>
+          ` : ''}
+        ` : `
+          <div class="tdl-card" style="text-align:center;color:var(--tdl-muted);font-size:11.5px;">
+            No prompt captured yet. Send a reply to measure live prefix stability.
+          </div>
+        `}
 
         ${sent.length ? `
-          <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--tdl-muted);margin-top:2px;">
-            Last Sent Prompt Blocks (${sent.length}) — tap to jump
-          </div>
-          <div style="display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto;">
-            ${sent.map(b => `
-              <button type="button" class="tdl-btn tdl-jump-prompt" style="display:flex;align-items:center;gap:6px;text-align:left;font-weight:400;">
-                <b style="color:var(--tdl-muted);">#${b.index}</b>
-                <span style="font-size:10px;padding:1px 5px;border-radius:4px;background:var(--tdl-hover);">${esc(b.role)}</span>
-                <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tdl-muted);">${esc(b.preview)}</span>
-                <span style="font-size:10px;color:var(--tdl-muted);">${fmtTok(b.tokens)}</span>
-                <span>↗</span>
-              </button>
-            `).join('')}
+          <div class="tdl-acc" id="tdl-sent-acc">
+            <button type="button" class="tdl-acc-head" data-acc="tdl-sent-acc">
+              <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Sent Prompt Blocks (${sent.length})</span></span>
+            </button>
+            <div class="tdl-acc-body" style="max-height:165px;overflow-y:auto;">
+              ${sent.map(b => `
+                <button type="button" class="tdl-btn tdl-jump-prompt" style="display:flex;align-items:center;gap:6px;text-align:left;font-weight:400;padding:5px 7px;">
+                  <b style="color:var(--tdl-muted);">#${b.index}</b>
+                  <span style="font-size:10px;padding:1px 5px;border-radius:4px;background:var(--tdl-hover);">${esc(b.role)}</span>
+                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tdl-muted);">${esc(b.preview)}</span>
+                  <span style="font-size:10px;color:var(--tdl-muted);">${fmtTok(b.tokens)}</span>
+                  <span>↗</span>
+                </button>
+              `).join('')}
+            </div>
           </div>
         ` : ''}
 
@@ -663,12 +953,22 @@ export function setup(ctx) {
       </div>
     `;
 
+    pop.querySelectorAll('[data-acc]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        pop.querySelector(`#${btn.dataset.acc}`)?.classList.toggle('open');
+      });
+    });
+
     const jumpToPreset = () => {
       closePop();
       ctx.sendToBackend({ type: 'open_preset_editor' });
     };
     pop.querySelector('#tdl-open-loom')?.addEventListener('click', jumpToPreset);
     pop.querySelectorAll('.tdl-jump-prompt').forEach(btn => btn.addEventListener('click', jumpToPreset));
+    pop.querySelector('#tdl-pop-warm')?.addEventListener('click', (e) => {
+      e.currentTarget.textContent = 'Warming...';
+      ctx.sendToBackend({ type: 'warm_cache' });
+    });
   }
 
   // === 2. Quick Preset, Samplers, Per-Chat Temp & Block Toggles ===
@@ -682,7 +982,7 @@ export function setup(ctx) {
     pop.innerHTML = `
       <div class="tdl-pop-head">
         <span class="tdl-pop-title">Quick Preset & Samplers</span>
-        <button type="button" class="tdl-btn" id="tdl-pre-open">Full Editor ↗</button>
+        <button type="button" class="tdl-btn" id="tdl-pre-open" style="padding:3px 8px;font-size:10.5px;">Full Editor ↗</button>
       </div>
       <div class="tdl-pop-body">
         ${presets.length ? `
@@ -691,11 +991,11 @@ export function setup(ctx) {
           </select>
         ` : ''}
 
-        <div class="tdl-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <div class="tdl-card">
           <div style="display:flex;justify-content:space-between;font-size:11.5px;">
-            <span>Temperature</span><b id="tdl-temp-out">${Number(s.temperature).toFixed(2)}</b>
+            <span style="color:var(--tdl-muted);">Temperature</span><b id="tdl-temp-out">${Number(s.temperature).toFixed(2)}</b>
           </div>
-          <input type="range" id="tdl-temp-rng" min="0" max="2" step="0.05" value="${Number(s.temperature)}">
+          <input type="range" id="tdl-temp-rng" min="0" max="2" step="0.05" value="${Number(s.temperature)}" style="accent-color:var(--tdl-accent);">
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:2px;">
             <div>
@@ -720,7 +1020,7 @@ export function setup(ctx) {
         <div class="tdl-row">
           <div>
             <div style="font-size:12px;font-weight:600;">Remember Temp Per Chat</div>
-            <div style="font-size:10.5px;color:var(--tdl-muted);">Auto-restore temperature when switching chats</div>
+            <div style="font-size:10.5px;color:var(--tdl-muted);">Auto-restore temperature per chat</div>
           </div>
           <label class="tdl-switch">
             <input type="checkbox" id="tdl-perchat-temp" ${cfg.perChatTempEnabled ? 'checked' : ''}>
@@ -790,7 +1090,7 @@ export function setup(ctx) {
       const query = q.trim().toLowerCase();
       const filtered = blocks.filter(b => !query || b.name.toLowerCase().includes(query));
       listEl.innerHTML = filtered.map(b => `
-        <div class="tdl-row">
+        <div class="tdl-row" style="padding:6px 8px;">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
             ${b.flag ? `<span class="tdl-dot" style="background:${b.flag.severity === 'high' ? '#ef4444' : '#f59e0b'};" title="${esc(b.flag.reason)}"></span>` : ''}
             <span style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.name)}</span>
@@ -814,16 +1114,16 @@ export function setup(ctx) {
     drawBlocks('');
   }
 
-  // === 3. Ephemeral Nudge + Templates + Anti-Slop Guardrail Popover ===
+  // === 3. One-Turn Nudge + Templates + Anti-Slop Guardrail ===
   function renderNudgePop(pop) {
     const cfg = state?.config || {};
     const templates = cfg.nudgeTemplates || [];
     const currentNudge = state?.ephemeralNudge || '';
 
     pop.innerHTML = `
-      <div class="td-pop-head tdl-pop-head">
+      <div class="tdl-pop-head">
         <span class="tdl-pop-title">One-Turn Nudge & Anti-Slop</span>
-        <button type="button" class="tdl-btn" id="tdl-nudge-clear">Clear Nudge</button>
+        <button type="button" class="tdl-btn" id="tdl-nudge-clear" style="padding:3px 8px;font-size:10.5px;">Clear</button>
       </div>
       <div class="tdl-pop-body">
         <div style="display:flex;gap:5px;">
@@ -837,7 +1137,7 @@ export function setup(ctx) {
         <textarea class="tdl-textarea" id="tdl-nudge-ta" placeholder="e.g. Slow the scene down, focus on body language... (auto-clears after 1 reply)">${esc(currentNudge)}</textarea>
 
         <div style="display:flex;gap:5px;align-items:center;">
-          <input type="text" class="tdl-input" id="tdl-tpl-name" placeholder="Save as template name..." style="flex:1;">
+          <input type="text" class="tdl-input" id="tdl-tpl-name" placeholder="Template name..." style="flex:1;">
           <button type="button" class="tdl-btn" id="tdl-tpl-add">+ Save</button>
           <button type="button" class="tdl-btn primary" id="tdl-nudge-apply">Apply 1-Turn</button>
         </div>
@@ -904,12 +1204,12 @@ export function setup(ctx) {
     });
   }
 
-  // === 4. Quick Character Switcher Popover ===
+  // === 4. Quick Character Switcher ===
   function renderCharsPop(pop) {
     pop.innerHTML = `
       <div class="tdl-pop-head">
         <span class="tdl-pop-title">Quick Character Switcher</span>
-        <span style="font-size:10.5px;color:var(--tdl-muted);">${charactersCache.length}</span>
+        <span class="tdl-count-pill">${charactersCache.length}</span>
       </div>
       <div class="tdl-pop-body">
         <input type="text" class="tdl-input" id="tdl-char-q" placeholder="Search characters or tags...">
@@ -972,10 +1272,7 @@ export function setup(ctx) {
     ];
 
     if (ctx.ui?.showContextMenu) {
-      ctx.ui.showContextMenu({
-        position: { x, y },
-        items,
-      }).then((res) => {
+      ctx.ui.showContextMenu({ position: { x, y }, items }).then((res) => {
         const id = res?.id || res;
         if (id === 'ttl_5') ctx.sendToBackend({ type: 'save_config', patch: { ttlMinutes: 5 } });
         else if (id === 'ttl_60') ctx.sendToBackend({ type: 'save_config', patch: { ttlMinutes: 60 } });
@@ -1004,10 +1301,13 @@ export function setup(ctx) {
       ctx.sendToBackend({ type: 'save_config', patch: { zenMode: !(state?.config?.zenMode) } });
     });
 
+    rootEl.querySelector('#tdl-ana-btn')?.addEventListener('click', () => togglePop('analyzer'));
+
     const warmBtn = rootEl.querySelector('#tdl-warm-btn');
     let pressTimer = null;
     warmBtn?.addEventListener('click', () => {
-      warmBtn.textContent = '🔥 Warming...';
+      const lbl = warmBtn.querySelector('#tdl-warm-lbl');
+      if (lbl) lbl.textContent = '...';
       ctx.sendToBackend({ type: 'warm_cache' });
     });
     warmBtn?.addEventListener('contextmenu', (e) => {
@@ -1038,7 +1338,6 @@ export function setup(ctx) {
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const val = el.value;
-
     const dispatchInput = () => el.dispatchEvent(new Event('input', { bubbles: true }));
 
     if (e.inputType === 'deleteContentBackward' && start === end && start > 0) {
@@ -1067,7 +1366,6 @@ export function setup(ctx) {
       return;
     }
 
-    // * -> ** -> *** (capped at 3)
     if (ch === '*' && prev === '*' && next === '*') {
       const left = countRunLeft(val, start, '*');
       const right = countRunRight(val, end, '*');
@@ -1080,7 +1378,6 @@ export function setup(ctx) {
       }
     }
 
-    // { -> {{ (capped at 2)
     if (ch === '{' && prev === '{' && next === '}') {
       const left = countRunLeft(val, start, '{');
       const right = countRunRight(val, end, '}');
@@ -1139,7 +1436,6 @@ export function setup(ctx) {
     document.removeEventListener('click', onDocClick);
   });
 
-  // Backend message handler
   const unsubBackend = ctx.onBackendMessage((msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'state_snapshot') {
@@ -1169,7 +1465,6 @@ export function setup(ctx) {
   });
   cleanupFns.push(unsubBackend);
 
-  // Watch DOM & route changes to keep the rail mounted above the composer
   let lastChatId = getActiveChatId();
   observer = new MutationObserver(() => {
     ensureMounted();
@@ -1183,7 +1478,6 @@ export function setup(ctx) {
   observer.observe(document.body, { childList: true, subtree: true });
   cleanupFns.push(() => observer.disconnect());
 
-  // 1-second TTL ticker
   ttlTimer = setInterval(() => {
     if (rootEl && state) renderRail();
   }, 1000);
@@ -1201,4 +1495,4 @@ export function teardown() {
   }
   cleanupFns = [];
   document.getElementById(RAIL_ID)?.remove();
-}
+  }
