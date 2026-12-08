@@ -742,8 +742,20 @@ export function setup(ctx) {
   }
 
   function getActiveChatId() {
+    try {
+      const fromState = ctx.state?.get?.('chat.activeId') || ctx.state?.get?.('chat.active')?.id;
+      if (fromState) return String(fromState);
+    } catch {}
     const m = location.pathname.match(/\/chat\/([^/?#]+)/);
     return m ? decodeURIComponent(m[1]) : null;
+  }
+
+  function getActivePresetIdHint() {
+    try {
+      const id = ctx.state?.get?.('loom.activePresetId') || ctx.state?.get?.('preset.activeId');
+      if (id) return String(id);
+    } catch {}
+    return null;
   }
 
   // Locate a preset block inside Lumiverse's Preset drawer DOM after opening it
@@ -783,17 +795,41 @@ export function setup(ctx) {
         return;
       }
 
-      if (attempts < 8) {
-        setTimeout(scan, 180);
+      if (attempts < 10) {
+        setTimeout(scan, 200);
       }
     };
 
-    setTimeout(scan, 220);
+    setTimeout(scan, 250);
   }
 
-  function jumpToPromptBlock(blockId = null, blockName = null) {
+  async function jumpToPromptBlock(blockId = null, blockName = null) {
     closePop();
-    ctx.sendToBackend({ type: 'open_preset_editor', blockId, blockName });
+
+    // 1. Prefer direct frontend host.surfaces drawer_tab invocation (instant & exact ID lookup)
+    let openedDirect = false;
+    try {
+      const surfaces = ctx.host?.surfaces;
+      if (surfaces?.list && surfaces?.invoke) {
+        const tabs = surfaces.list(['drawer_tab']) || [];
+        const presetTab = tabs.find(t => {
+          const hay = `${t.id || ''} ${t.label || ''} ${t.description || ''} ${(t.keywords || []).join(' ')}`.toLowerCase();
+          return hay.includes('preset') || hay.includes('loom');
+        });
+        if (presetTab?.id) {
+          await surfaces.invoke({ kind: 'drawer_tab', id: presetTab.id });
+          openedDirect = true;
+        }
+      }
+    } catch (err) {
+      console.warn('[TypeDeck Lumi] Direct drawer open failed:', err);
+    }
+
+    // 2. Fallback to backend spindle.ui.openDrawerTab
+    if (!openedDirect) {
+      ctx.sendToBackend({ type: 'open_preset_editor', blockId, blockName });
+    }
+
     if (blockId || blockName) {
       locateBlockInPresetDrawer(blockId, blockName);
     }
@@ -983,10 +1019,15 @@ export function setup(ctx) {
     pop.classList.add('open');
     renderRail();
 
-    if (name === 'analyzer') renderAnalyzerPop(pop);
-    else if (name === 'preset') renderPresetPop(pop);
-    else if (name === 'nudge') renderNudgePop(pop);
-    else if (name === 'chars') {
+    if (name === 'analyzer') {
+      renderAnalyzerPop(pop);
+      ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId(), activePresetId: getActivePresetIdHint() });
+    } else if (name === 'preset') {
+      renderPresetPop(pop);
+      ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId(), activePresetId: getActivePresetIdHint() });
+    } else if (name === 'nudge') {
+      renderNudgePop(pop);
+    } else if (name === 'chars') {
       renderCharsPop(pop);
       ctx.sendToBackend({ type: 'list_characters' });
     }
@@ -1257,7 +1298,7 @@ export function setup(ctx) {
       const presetId = e.target.value;
       try {
         await ctx.host?.surfaces?.invoke?.({ kind: 'entity_action', id: 'switch_preset' }, { presetId });
-        setTimeout(() => ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId() }), 250);
+        setTimeout(() => ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId(), activePresetId: presetId }), 250);
       } catch (err) {
         console.warn('[TypeDeck Lumi] Preset switch failed:', err);
       }
@@ -1726,13 +1767,19 @@ export function setup(ctx) {
   cleanupFns.push(unsubBackend);
 
   let lastChatId = getActiveChatId();
+  let lastPresetId = getActivePresetIdHint();
   observer = new MutationObserver(() => {
     ensureMounted();
     const currChatId = getActiveChatId();
+    const currPresetId = getActivePresetIdHint();
     if (currChatId !== lastChatId) {
       lastChatId = currChatId;
+      lastPresetId = currPresetId;
       draftTokens = 0;
-      ctx.sendToBackend({ type: 'chat_changed', chatId: currChatId });
+      ctx.sendToBackend({ type: 'chat_changed', chatId: currChatId, activePresetId: currPresetId });
+    } else if (currPresetId && currPresetId !== lastPresetId) {
+      lastPresetId = currPresetId;
+      ctx.sendToBackend({ type: 'get_state', chatId: currChatId, activePresetId: currPresetId });
     }
   });
   observer.observe(document.body, { childList: true, subtree: true });
@@ -1744,7 +1791,7 @@ export function setup(ctx) {
   cleanupFns.push(() => clearInterval(ttlTimer));
 
   ensureMounted();
-  ctx.sendToBackend({ type: 'init', chatId: getActiveChatId() });
+  ctx.sendToBackend({ type: 'init', chatId: getActiveChatId(), activePresetId: getActivePresetIdHint() });
 
   return () => teardown();
 }
@@ -1756,4 +1803,4 @@ export function teardown() {
   cleanupFns = [];
   document.getElementById(RAIL_ID)?.remove();
   document.getElementById(EXPAND_ID)?.remove();
-      }
+}
