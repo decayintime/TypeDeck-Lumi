@@ -33,13 +33,13 @@ const SIM_STOPWORDS = new Set([
 ]);
 
 const MAX_CTX_KEYS = [
+  'maxContext',
   'max_context',
   'openai_max_context',
-  'context_size',
-  'context_length',
-  'maxContext',
   'contextSize',
+  'context_size',
   'contextLength',
+  'context_length',
   'context_limit',
   'max_context_tokens',
   'n_ctx',
@@ -47,9 +47,9 @@ const MAX_CTX_KEYS = [
 
 const MAX_RESP_KEYS = [
   'max_tokens',
+  'maxTokens',
   'openai_max_tokens',
   'max_response_tokens',
-  'maxTokens',
   'max_length',
   'response_length',
 ];
@@ -179,14 +179,33 @@ function pickNumberFromContainers(containers, keys) {
   return null;
 }
 
-function extractPresetSampler(preset, fallbackMaxCtx = null) {
+async function getActiveConnectionSafe(userId) {
+  try {
+    if (!spindle.connections?.list) return null;
+    const list = await spindle.connections.list(userId);
+    const arr = Array.isArray(list) ? list : Array.isArray(list?.data) ? list.data : [];
+    const active = arr.find(c => c && (c.active || c.is_active || c.is_default)) || arr[0] || null;
+    if (active?.id && spindle.connections?.get) {
+      const full = await spindle.connections.get(active.id, userId);
+      return full || active;
+    }
+    return active;
+  } catch {
+    return null;
+  }
+}
+
+function extractPresetSampler(preset, activeConn = null, fallbackMaxCtx = null) {
   const containers = [
+    preset?.parameters?.samplerOverrides,
     preset?.parameters,
     preset?.prompts,
-    preset?.settings,
-    preset?.generation_settings,
     preset?.metadata,
+    preset?.settings,
     preset,
+    activeConn?.parameters,
+    activeConn?.metadata,
+    activeConn,
   ].filter(Boolean);
 
   const ctxHit = pickNumberFromContainers(containers, MAX_CTX_KEYS);
@@ -194,8 +213,8 @@ function extractPresetSampler(preset, fallbackMaxCtx = null) {
   const tempHit = pickNumberFromContainers(containers, ['temperature', 'temp']);
   const topPHit = pickNumberFromContainers(containers, ['top_p', 'topP']);
   const minPHit = pickNumberFromContainers(containers, ['min_p', 'minP']);
-  const freqHit = pickNumberFromContainers(containers, ['frequency_penalty', 'freq_penalty']);
-  const presHit = pickNumberFromContainers(containers, ['presence_penalty', 'pres_penalty']);
+  const freqHit = pickNumberFromContainers(containers, ['frequency_penalty', 'freq_penalty', 'frequencyPenalty']);
+  const presHit = pickNumberFromContainers(containers, ['presence_penalty', 'pres_penalty', 'presencePenalty']);
 
   const maxContext = (ctxHit && ctxHit.value > 0)
     ? ctxHit.value
@@ -203,7 +222,7 @@ function extractPresetSampler(preset, fallbackMaxCtx = null) {
 
   return {
     max_context: maxContext,
-    max_context_key: ctxHit?.key || 'max_context',
+    max_context_key: ctxHit?.key || 'maxContext',
     max_tokens: respHit && respHit.value > 0 ? respHit.value : 2048,
     max_tokens_key: respHit?.key || 'max_tokens',
     temperature: tempHit ? tempHit.value : 1.0,
@@ -391,6 +410,13 @@ function computeSimScore(a, b) {
   if (a.bigrams.size > 0 && b.bigrams.size > 0) {
     const [sb, lb] = a.bigrams.size <= b.bigrams.size ? [a.bigrams, b.bigrams] : [b.bigrams, a.bigrams];
     for (const bg of sb) if (lb.has(bg)) bInter++;
+  }
+  const minBi = Math.min(a.bigrams.size, b.bigrams.size);
+  const bOverlap = minBi > 0 ? bInter / minBi : 0;
+
+  return Math.max(jaccard, wOverlap * 0.65 + bOverlap * 0.35);
+}
+
 function analyzePresetBlocks(preset, blockStates = {}) {
   const rawOrder = Array.isArray(preset?.prompt_order) ? preset.prompt_order : [];
   const blocks = rawOrder
@@ -462,7 +488,6 @@ function matchSentBlockToPreset(sentContent, presetBlocks) {
     const raw = String(pb.content || '').trim();
     if (raw.length < 10) continue;
 
-    // Match static chunks between {{macros}}
     const staticParts = raw
       .split(/\{\{[^}]+\}\}/g)
       .map(s => s.replace(/\s+/g, ' ').trim().toLowerCase())
@@ -480,40 +505,55 @@ function matchSentBlockToPreset(sentContent, presetBlocks) {
   return null;
 }
 
-async function getActivePresetSafe(chatId, userId) {
-  let blockStates = {};
-  const opts = userId ? { userId } : undefined;
+// Proper Lumiverse ActivePresetDTO resolution: getActive() -> { preset_id, block_states } -> presets.get(preset_id)
+async function getActivePresetWithStates(chatId, userId) {
   try {
     if (spindle.presets?.getActive) {
-      const active = await spindle.presets.getActive(chatId || undefined, opts);
-      if (active?.block_states && typeof active.block_states === 'object') {
-        blockStates = active.block_states;
+      let active = null;
+      try {
+        active = chatId
+          ? await spindle.presets.getActive(chatId)
+          : await spindle.presets.getActive();
+      } catch {
+        active = await spindle.presets.getActive();
       }
       if (active?.preset_id && spindle.presets?.get) {
-        const full = await spindle.presets.get(active.preset_id, opts);
-        if (full) return { preset: full, blockStates };
+        const preset = await spindle.presets.get(active.preset_id);
+        if (preset) {
+          return { preset, blockStates: active.block_states || {} };
+        }
       }
-      if (active?.preset) return { preset: active.preset, blockStates };
-      if (active?.id) return { preset: active, blockStates };
+      if (active?.preset) {
+        return { preset: active.preset, blockStates: active.block_states || {} };
+      }
+      if (active?.id) {
+        return { preset: active, blockStates: active.block_states || {} };
+      }
     }
-  } catch {}
+  } catch (err) {
+    spindle.log?.warn?.('[TypeDeck Lumi] getActive preset failed:', err?.message || err);
+  }
+
   try {
     if (spindle.presets?.list) {
-      const res = await spindle.presets.list(opts);
+      const res = await spindle.presets.list({ limit: 50, offset: 0 });
       const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
       if (list[0]?.id && spindle.presets?.get) {
-        const full = await spindle.presets.get(list[0].id, opts);
-        if (full) return { preset: full, blockStates };
+        const full = await spindle.presets.get(list[0].id);
+        return { preset: full || list[0], blockStates: {} };
       }
-      return { preset: list[0] || null, blockStates };
+      return { preset: list[0] || null, blockStates: {} };
     }
-  } catch {}
-  return { preset: null, blockStates };
+  } catch (err) {
+    spindle.log?.warn?.('[TypeDeck Lumi] presets.list fallback failed:', err?.message || err);
+  }
+
+  return { preset: null, blockStates: {} };
 }
 
-async function listPresetsSafe(userId) {
+async function listPresetsSafe() {
   try {
-    const res = await spindle.presets.list(userId ? { userId } : undefined);
+    const res = await spindle.presets.list({ limit: 100, offset: 0 });
     const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
     return list.map(p => ({ id: p.id, name: p.name || 'Unnamed Preset' }));
   } catch {
@@ -521,36 +561,27 @@ async function listPresetsSafe(userId) {
   }
 }
 
-async function getActiveConnectionContextCap(userId) {
-  try {
-    if (!spindle.connections?.list) return null;
-    const res = await spindle.connections.list(userId || undefined);
-    const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-    const activeConn = list.find(c => c?.active || c?.is_default || c?.isDefault) || list[0];
-    if (!activeConn) return null;
-    const hit = pickNumberFromContainers([activeConn, activeConn.parameters, activeConn.metadata], MAX_CTX_KEYS);
-    return hit && hit.value > 0 ? hit.value : null;
-  } catch {
-    return null;
-  }
-}
-
-async function estimateChatHistoryTokensSafe(chatId, userId) {
+async function estimateChatHistoryTokensSafe(chatId) {
   if (!chatId) return 0;
+  // Prefer Lumiverse's native server-side chat token counter
   try {
-    if (spindle.tokens?.countChat) {
-      const res = await spindle.tokens.countChat(chatId, { modelSource: 'main', ...(userId ? { userId } : {}) });
-      if (typeof res?.total_tokens === 'number') return res.total_tokens;
+    if (typeof spindle.tokens?.countChat === 'function') {
+      const res = await spindle.tokens.countChat(chatId, { modelSource: 'main' });
+      if (typeof res?.total_tokens === 'number' && res.total_tokens >= 0) {
+        return res.total_tokens;
+      }
     }
-  } catch {}
+  } catch {
+    // Fall back to reading messages
+  }
   if (!spindle.chats) return 0;
   try {
     let msgs = null;
     if (typeof spindle.chats.getMessages === 'function') {
-      const res = await spindle.chats.getMessages(chatId, userId ? { userId } : undefined);
+      const res = await spindle.chats.getMessages(chatId);
       msgs = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : null;
     } else if (typeof spindle.chats.get === 'function') {
-      const chat = await spindle.chats.get(chatId, userId ? { userId } : undefined);
+      const chat = await spindle.chats.get(chatId);
       msgs = Array.isArray(chat?.messages) ? chat.messages : null;
     }
     if (!msgs) return 0;
@@ -560,13 +591,13 @@ async function estimateChatHistoryTokensSafe(chatId, userId) {
   }
 }
 
-function buildContextBreakdown(preset, currPrompt, maxContext, fallbackChatTokens = 0) {
+function buildContextBreakdown(blocksList, currPrompt, maxContext, fallbackChatTokens = 0) {
   const max = Math.max(1024, Number(maxContext) || 32768);
-  const blocks = currPrompt || [];
+  const sent = currPrompt || [];
   let systemTokens = 0;
   let chatTokens = 0;
 
-  for (const b of blocks) {
+  for (const b of sent) {
     if (b.isChatHistory || b.role === 'user' || b.role === 'assistant') {
       chatTokens += b.tokens;
     } else {
@@ -574,13 +605,11 @@ function buildContextBreakdown(preset, currPrompt, maxContext, fallbackChatToken
     }
   }
 
-  const presetBlockTokens = Array.isArray(preset?.prompt_order)
-    ? preset.prompt_order
-        .filter(b => b && b.enabled !== false && b.marker !== 'category')
-        .reduce((s, b) => s + estimateTokens(b.content || ''), 0)
-    : 0;
+  const presetBlockTokens = (blocksList || [])
+    .filter(b => b.enabled)
+    .reduce((s, b) => s + b.tokens, 0);
 
-  const isExact = blocks.length > 0;
+  const isExact = sent.length > 0;
   const presetEst = isExact ? Math.min(systemTokens, presetBlockTokens) : presetBlockTokens;
   const worldAndCardEst = isExact ? Math.max(0, systemTokens - presetEst) : 0;
   const finalChatTokens = isExact ? chatTokens : fallbackChatTokens;
@@ -606,19 +635,19 @@ async function buildFullSnapshot(userId, chatIdOverride = null) {
   const chatId = chatIdOverride || st.activeChatId || null;
   if (chatId) st.activeChatId = chatId;
 
-  const [{ preset, blockStates }, presetsList, fallbackChatTok, connMaxCtx] = await Promise.all([
-    getActivePresetSafe(chatId, userId),
-    listPresetsSafe(userId),
-    st.currPrompt?.length ? Promise.resolve(0) : estimateChatHistoryTokensSafe(chatId, userId),
-    getActiveConnectionContextCap(userId),
+  const [{ preset, blockStates }, presetsList, activeConn, fallbackChatTok] = await Promise.all([
+    getActivePresetWithStates(chatId, userId),
+    listPresetsSafe(),
+    getActiveConnectionSafe(userId),
+    st.currPrompt?.length ? Promise.resolve(0) : estimateChatHistoryTokensSafe(chatId),
   ]);
 
-  const sampler = extractPresetSampler(preset, st.lastInterceptorMaxCtx || connMaxCtx);
+  const sampler = extractPresetSampler(preset, activeConn, st.lastInterceptorMaxCtx);
   const { blocks, duplicates, flaggedBlockIds } = analyzePresetBlocks(preset, blockStates);
 
   st.duplicates = duplicates;
   st.flaggedBlockIds = flaggedBlockIds;
-  st.breakdown = buildContextBreakdown(preset, st.currPrompt, sampler.max_context, fallbackChatTok);
+  st.breakdown = buildContextBreakdown(blocks, st.currPrompt, sampler.max_context, fallbackChatTok);
 
   const sentBlocks = (st.currPrompt || []).map(b => {
     const matched = b.role === 'system' ? matchSentBlockToPreset(b.content, blocks) : null;
@@ -632,7 +661,6 @@ async function buildFullSnapshot(userId, chatIdOverride = null) {
     };
   });
 
-  // Attach matched preset block to breakpoint analysis if applicable
   let enrichedAnalysis = st.analysis;
   if (enrichedAnalysis && enrichedAnalysis.breakIdx >= 0 && sentBlocks[enrichedAnalysis.breakIdx]) {
     const sb = sentBlocks[enrichedAnalysis.breakIdx];
@@ -685,7 +713,6 @@ spindle.registerInterceptor(async (messages, context) => {
   const cfg = await loadUserConfig(userId);
   if (chatId) st.activeChatId = chatId;
 
-  // Capture live max context from interceptor context if provided by Lumiverse
   const ctxCap = pickNumberFromContainers(
     [context, context?.preset?.parameters, context?.preset, context?.parameters, context?.connection],
     MAX_CTX_KEYS
@@ -798,16 +825,12 @@ spindle.onFrontendMessage(async (payload, userId) => {
         }
         const cfg = await loadUserConfig(userId);
         if (cfg.perChatTempEnabled && newChatId && typeof cfg.chatTemps[newChatId] === 'number') {
-          const { preset } = await getActivePresetSafe(newChatId, userId);
+          const { preset } = await getActivePresetWithStates(newChatId, userId);
           if (preset?.id && spindle.presets?.update) {
-            await spindle.presets.update(
-              preset.id,
-              {
-                expected_cache_revision: preset.cache_revision,
-                parameters: { ...(preset.parameters || {}), temperature: cfg.chatTemps[newChatId] },
-              },
-              userId ? { userId } : undefined
-            );
+            await spindle.presets.update(preset.id, {
+              expected_cache_revision: preset.cache_revision,
+              parameters: { ...(preset.parameters || {}), temperature: cfg.chatTemps[newChatId] },
+            });
           }
         }
         await pushSnapshot(userId, newChatId);
@@ -848,28 +871,22 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
 
       case 'update_sampler': {
-        const { preset } = await getActivePresetSafe(st.activeChatId, userId);
+        const { preset } = await getActivePresetWithStates(st.activeChatId, userId);
         if (!preset?.id) {
           spindle.toast?.warning?.('No active preset found.', userId);
           return;
         }
-        const currentSampler = extractPresetSampler(preset, st.lastInterceptorMaxCtx);
+        const activeConn = await getActiveConnectionSafe(userId);
+        const currentSampler = extractPresetSampler(preset, activeConn, st.lastInterceptorMaxCtx);
         const incoming = payload.params || {};
         const nextParams = { ...(preset.parameters || {}) };
-        const nextPrompts = { ...(preset.prompts || {}) };
-        let promptsTouched = false;
 
         for (const [k, v] of Object.entries(incoming)) {
           if (k === 'max_context') {
             const num = Math.max(1024, Number(v) || 32768);
-            nextParams.max_context = num;
-            if (currentSampler.max_context_key && currentSampler.max_context_key !== 'max_context') {
+            nextParams.maxContext = num;
+            if (currentSampler.max_context_key && currentSampler.max_context_key !== 'maxContext') {
               nextParams[currentSampler.max_context_key] = num;
-            }
-            if (preset.prompts && typeof preset.prompts === 'object' && ('max_context' in preset.prompts || 'context_size' in preset.prompts)) {
-              if ('max_context' in preset.prompts) nextPrompts.max_context = num;
-              if ('context_size' in preset.prompts) nextPrompts.context_size = num;
-              promptsTouched = true;
             }
             st.lastInterceptorMaxCtx = num;
           } else if (k === 'max_tokens') {
@@ -883,17 +900,10 @@ spindle.onFrontendMessage(async (payload, userId) => {
           }
         }
 
-        const updateBody = {
+        await spindle.presets.update(preset.id, {
           expected_cache_revision: preset.cache_revision,
           parameters: nextParams,
-        };
-        if (promptsTouched) updateBody.prompts = nextPrompts;
-
-        await spindle.presets.update(
-          preset.id,
-          updateBody,
-          userId ? { userId } : undefined
-        );
+        });
 
         if (incoming.temperature !== undefined && st.activeChatId) {
           const cfg = await loadUserConfig(userId);
@@ -907,55 +917,29 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
 
       case 'toggle_block': {
-        const { preset } = await getActivePresetSafe(st.activeChatId, userId);
+        const { preset } = await getActivePresetWithStates(st.activeChatId, userId);
         if (!preset?.id || !payload.blockId) return;
         if (spindle.presets?.blocks?.update) {
-          await spindle.presets.blocks.update(
-            preset.id,
-            payload.blockId,
-            { enabled: Boolean(payload.enabled) },
-            userId ? { userId } : undefined
-          );
+          await spindle.presets.blocks.update(preset.id, payload.blockId, {
+            enabled: Boolean(payload.enabled),
+          });
         } else {
           const nextOrder = (preset.prompt_order || []).map(b =>
             String(b.id || b.identifier) === String(payload.blockId)
               ? { ...b, enabled: Boolean(payload.enabled) }
               : b
           );
-          await spindle.presets.update(
-            preset.id,
-            { expected_cache_revision: preset.cache_revision, prompt_order: nextOrder },
-            userId ? { userId } : undefined
-          );
-        }
-        await pushSnapshot(userId);
-        break;
-      }
-
-      case 'toggle_block': {
-        const preset = await getActivePresetSafe(st.activeChatId, userId);
-        if (!preset?.id || !payload.blockId) return;
-        if (spindle.presets?.blocks?.update) {
-          await spindle.presets.blocks.update(
-            preset.id,
-            payload.blockId,
-            { enabled: Boolean(payload.enabled) },
-            userId ? { userId } : undefined
-          );
-        } else {
-          const nextOrder = (preset.prompt_order || []).map(b =>
-            String(b.id || b.identifier) === String(payload.blockId)
-              ? { ...b, enabled: Boolean(payload.enabled) }
-              : b
-          );
-          await spindle.presets.update(preset.id, { prompt_order: nextOrder }, userId ? { userId } : undefined);
+          await spindle.presets.update(preset.id, {
+            expected_cache_revision: preset.cache_revision,
+            prompt_order: nextOrder,
+          });
         }
         await pushSnapshot(userId);
         break;
       }
 
       case 'list_characters': {
-        const res = await spindle.characters.list({ limit: 150, offset: 0, ...(userId ? { userId } : {}) });
+        const res = await spindle.characters.list({ limit: 150, offset: 0 });
         const list = (Array.isArray(res?.data) ? res.data : []).map(c => ({
           id: c.id,
           name: c.name || 'Unnamed',
@@ -969,7 +953,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
 
       case 'open_preset_editor': {
         if (spindle.ui?.openDrawerTab) {
-          await spindle.ui.openDrawerTab('presets', userId ? { userId } : undefined);
+          await spindle.ui.openDrawerTab('presets');
         }
         if (payload.blockName || payload.blockId) {
           spindle.sendToFrontend(
@@ -993,7 +977,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
         let tokens = estimateTokens(text);
         try {
           if (spindle.tokens?.countText) {
-            const res = await spindle.tokens.countText(text, { modelSource: 'main', ...(userId ? { userId } : {}) });
+            const res = await spindle.tokens.countText(text, { modelSource: 'main' });
             if (typeof res?.total_tokens === 'number') tokens = res.total_tokens;
             else if (typeof res?.tokens === 'number') tokens = res.tokens;
             else if (typeof res === 'number') tokens = res;
