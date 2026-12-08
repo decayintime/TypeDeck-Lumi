@@ -281,7 +281,13 @@ const CSS_TEXT = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1;
+  min-height: 0;
   box-sizing: border-box;
+}
+/* CRITICAL: Prevent flex children (like block lists or selects) from shrinking to 0px */
+.tdl-pop-body > * {
+  flex-shrink: 0;
 }
 
 /* Context Breakdown (Ryse-style) */
@@ -800,32 +806,30 @@ export function setup(ctx) {
       }
     };
 
-    setTimeout(scan, 250);
+    setTimeout(scan, 280);
   }
 
   async function jumpToPromptBlock(blockId = null, blockName = null) {
     closePop();
 
-    // 1. Prefer direct frontend host.surfaces drawer_tab invocation (instant & exact ID lookup)
     let openedDirect = false;
     try {
       const surfaces = ctx.host?.surfaces;
       if (surfaces?.list && surfaces?.invoke) {
-        const tabs = surfaces.list(['drawer_tab']) || [];
-        const presetTab = tabs.find(t => {
+        const all = surfaces.list(['drawer_tab', 'settings_tab', 'command', 'route']) || [];
+        const match = all.find(t => {
           const hay = `${t.id || ''} ${t.label || ''} ${t.description || ''} ${(t.keywords || []).join(' ')}`.toLowerCase();
-          return hay.includes('preset') || hay.includes('loom');
+          return hay.includes('preset') || hay.includes('loom') || hay.includes('prompt');
         });
-        if (presetTab?.id) {
-          await surfaces.invoke({ kind: 'drawer_tab', id: presetTab.id });
+        if (match?.id && match?.kind) {
+          await surfaces.invoke({ kind: match.kind, id: match.id });
           openedDirect = true;
         }
       }
     } catch (err) {
-      console.warn('[TypeDeck Lumi] Direct drawer open failed:', err);
+      console.warn('[TypeDeck Lumi] Direct surface open failed:', err);
     }
 
-    // 2. Fallback to backend spindle.ui.openDrawerTab
     if (!openedDirect) {
       ctx.sendToBackend({ type: 'open_preset_editor', blockId, blockName });
     }
@@ -1040,6 +1044,7 @@ export function setup(ctx) {
     const dupes = state?.duplicates || [];
     const sent = state?.sentBlocks || [];
     const ttl = getTtlInfo();
+    const dbg = state?.debugInfo || null;
     const totalPct = Math.min(100, Math.round((bd.totalUsed / Math.max(1, bd.max)) * 100));
 
     pop.innerHTML = `
@@ -1179,6 +1184,22 @@ export function setup(ctx) {
           <b>Note:</b> If <b>Squash System Messages</b> is enabled in your preset or a break comes from a dynamic/unresolved <code>{{macro}}</code>, multiple prompts merge into one block so Tap-to-Fix may not pinpoint a single entry—it will open the <b>Preset Editor</b> instead.
         </div>
 
+        ${dbg ? `
+          <div class="tdl-acc" id="tdl-dbg-acc">
+            <button type="button" class="tdl-acc-head" data-acc="tdl-dbg-acc" style="padding:6px 10px;font-size:11px;color:var(--tdl-muted);">
+              <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Sync Debug</span></span>
+              <span style="font-size:10px;">${esc(dbg.activeSource || '')}</span>
+            </button>
+            <div class="tdl-acc-body" style="font-size:10px;color:var(--tdl-muted);line-height:1.4;word-break:break-word;">
+              <div><b>Preset:</b> ${esc(dbg.presetName || 'none')}</div>
+              <div><b>Ctx Hit:</b> ${esc(dbg.ctxHit ? `${dbg.ctxHit.section}.${dbg.ctxHit.path.join('.')}` : 'fallback 32768')}</div>
+              <div><b>Param Keys:</b> ${esc((dbg.paramKeys || []).join(', ') || '(none)')}</div>
+              <div><b>Prompt Keys:</b> ${esc((dbg.promptKeys || []).join(', ') || '(none)')}</div>
+              <div><b>Drawer Tabs:</b> ${esc((dbg.drawerTabIds || []).join(', ') || '(none)')}</div>
+            </div>
+          </div>
+        ` : ''}
+
         <div class="tdl-credit">
           TypeDeck Lumi · <a href="https://github.com/decayintime/typedeck-lumi" target="_blank" rel="noopener noreferrer">by decayintime ↗</a>
         </div>
@@ -1236,61 +1257,67 @@ export function setup(ctx) {
             <span style="color:var(--tdl-muted);">Temperature</span><b id="tdl-temp-out">${Number(s.temperature).toFixed(2)}</b>
           </div>
           <input type="range" id="tdl-temp-rng" min="0" max="2" step="0.05" value="${Number(s.temperature)}" style="accent-color:var(--tdl-accent);">
-
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:2px;">
-            <div>
-              <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Context Size</div>
-              <input type="number" class="tdl-input" id="tdl-maxctx" min="1024" step="1024" value="${Number(s.max_context)}">
-            </div>
-            <div>
-              <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Max Response</div>
-              <input type="number" class="tdl-input" id="tdl-maxtok" min="64" step="128" value="${Number(s.max_tokens)}">
-            </div>
-            <div>
-              <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Top-P</div>
-              <input type="number" class="tdl-input" id="tdl-topp" min="0" max="1" step="0.02" placeholder="—" value="${s.top_p !== null ? Number(s.top_p) : ''}">
-            </div>
-            <div>
-              <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Min-P</div>
-              <input type="number" class="tdl-input" id="tdl-minp" min="0" max="1" step="0.01" placeholder="—" value="${s.min_p !== null ? Number(s.min_p) : ''}">
-            </div>
-            <div>
-              <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Freq Penalty</div>
-              <input type="number" class="tdl-input" id="tdl-freqp" min="-2" max="2" step="0.05" placeholder="—" value="${s.frequency_penalty !== null ? Number(s.frequency_penalty) : ''}">
-            </div>
-            <div>
-              <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Pres Penalty</div>
-              <input type="number" class="tdl-input" id="tdl-presp" min="-2" max="2" step="0.05" placeholder="—" value="${s.presence_penalty !== null ? Number(s.presence_penalty) : ''}">
-            </div>
-          </div>
         </div>
 
-        <div class="tdl-row">
-          <div>
-            <div style="font-size:12px;font-weight:600;">Remember Temp Per Chat</div>
-            <div style="font-size:10.5px;color:var(--tdl-muted);">Auto-restore temperature per chat</div>
+        <div class="tdl-acc" id="tdl-samp-acc">
+          <button type="button" class="tdl-acc-head" data-acc="tdl-samp-acc">
+            <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Context & Samplers</span></span>
+            <span class="tdl-count-pill">${fmtTok(s.max_context)} · ${fmtTok(s.max_tokens)}</span>
+          </button>
+          <div class="tdl-acc-body">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Context Size</div>
+                <input type="number" class="tdl-input" id="tdl-maxctx" min="1024" step="1024" value="${Number(s.max_context)}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Max Response</div>
+                <input type="number" class="tdl-input" id="tdl-maxtok" min="64" step="128" value="${Number(s.max_tokens)}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Top-P</div>
+                <input type="number" class="tdl-input" id="tdl-topp" min="0" max="1" step="0.02" placeholder="—" value="${s.top_p !== null ? Number(s.top_p) : ''}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Min-P</div>
+                <input type="number" class="tdl-input" id="tdl-minp" min="0" max="1" step="0.01" placeholder="—" value="${s.min_p !== null ? Number(s.min_p) : ''}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Freq Penalty</div>
+                <input type="number" class="tdl-input" id="tdl-freqp" min="-2" max="2" step="0.05" placeholder="—" value="${s.frequency_penalty !== null ? Number(s.frequency_penalty) : ''}">
+              </div>
+              <div>
+                <div style="font-size:10.5px;color:var(--tdl-muted);margin-bottom:2px;">Pres Penalty</div>
+                <input type="number" class="tdl-input" id="tdl-presp" min="-2" max="2" step="0.05" placeholder="—" value="${s.presence_penalty !== null ? Number(s.presence_penalty) : ''}">
+              </div>
+            </div>
+            <div class="tdl-row" style="padding:5px 8px;">
+              <span style="font-size:11.5px;">Remember Temp Per Chat</span>
+              <label class="tdl-switch">
+                <input type="checkbox" id="tdl-perchat-temp" ${cfg.perChatTempEnabled ? 'checked' : ''}>
+                <span class="tdl-slider"></span>
+              </label>
+            </div>
+            <div class="tdl-row" style="padding:5px 8px;">
+              <span style="font-size:11.5px;">Auto-Close Markdown (*, **, {{, ")</span>
+              <label class="tdl-switch">
+                <input type="checkbox" id="tdl-autoclose-cb" ${cfg.autocloseEnabled !== false ? 'checked' : ''}>
+                <span class="tdl-slider"></span>
+              </label>
+            </div>
           </div>
-          <label class="tdl-switch">
-            <input type="checkbox" id="tdl-perchat-temp" ${cfg.perChatTempEnabled ? 'checked' : ''}>
-            <span class="tdl-slider"></span>
-          </label>
-        </div>
-
-        <div class="tdl-row">
-          <div>
-            <div style="font-size:12px;font-weight:600;">Auto-Close Markdown</div>
-            <div style="font-size:10.5px;color:var(--tdl-muted);">Pairs *, **, ***, {{, and " in composer</div>
-          </div>
-          <label class="tdl-switch">
-            <input type="checkbox" id="tdl-autoclose-cb" ${cfg.autocloseEnabled !== false ? 'checked' : ''}>
-            <span class="tdl-slider"></span>
-          </label>
         </div>
 
         <input type="text" class="tdl-input" id="tdl-blk-filter" placeholder="Filter preset blocks (${blocks.length})...">
-        <div id="tdl-blk-list" style="display:flex;flex-direction:column;gap:5px;max-height:175px;overflow-y:auto;"></div>
+        <div id="tdl-blk-list" style="display:flex;flex-direction:column;gap:5px;max-height:210px;overflow-y:auto;"></div>
       </div>
     `;
+
+    pop.querySelectorAll('[data-acc]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        pop.querySelector(`#${btn.dataset.acc}`)?.classList.toggle('open');
+      });
+    });
 
     pop.querySelector('#tdl-pre-open')?.addEventListener('click', () => jumpToPromptBlock());
 
@@ -1346,6 +1373,10 @@ export function setup(ctx) {
       if (!listEl) return;
       const query = q.trim().toLowerCase();
       const filtered = blocks.filter(b => !query || b.name.toLowerCase().includes(query));
+      if (!filtered.length) {
+        listEl.innerHTML = `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:10px;">No prompt blocks found.</div>`;
+        return;
+      }
       listEl.innerHTML = filtered.map(b => `
         <div class="tdl-row" style="padding:6px 8px;">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
@@ -1803,4 +1834,4 @@ export function teardown() {
   cleanupFns = [];
   document.getElementById(RAIL_ID)?.remove();
   document.getElementById(EXPAND_ID)?.remove();
-}
+  }
