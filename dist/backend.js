@@ -106,7 +106,9 @@ async function loadUserConfig(userId) {
         ...base,
         ...parsed,
         cacheWarmerEnabled: parsed.cacheWarmerEnabled !== false,
-        barColorMode: ['theme', 'char', 'gradient', 'hex'].includes(parsed.barColorMode) ? parsed.barColorMode : (parsed.barColor ? 'hex' : 'theme'),
+        barColorMode: ['theme', 'char', 'gradient', 'hex'].includes(parsed.barColorMode)
+          ? parsed.barColorMode
+          : (parsed.barColor ? 'hex' : 'theme'),
         barGradient: typeof parsed.barGradient === 'string' && parsed.barGradient ? parsed.barGradient : 'aurora',
         barColor: typeof parsed.barColor === 'string' && parsed.barColor ? parsed.barColor : '#c4b5fd',
         chatTemps: parsed.chatTemps && typeof parsed.chatTemps === 'object' ? parsed.chatTemps : {},
@@ -944,6 +946,45 @@ spindle.registerInterceptor(async (messages, context) => {
   st.telemetry.startedAt = Date.now();
   st.telemetry.firstTokenAt = 0;
   st.telemetry.tokenCount = 0;
+
+  const out = Array.isArray(messages) ? [...messages] : [];
+  const stickyKey = chatId || '__global__';
+  const stickyObj = cfg.stickyNudges?.[stickyKey];
+
+  if (stickyObj?.enabled && String(stickyObj.text || '').trim()) {
+    out.push({
+      role: 'system',
+      content: `[Sticky Director OOC — active for this chat:]\n${String(stickyObj.text).trim()}`,
+    });
+  }
+
+  if (cfg.antiSlopEnabled) {
+    const slopText = composeAntiSlopText(cfg);
+    if (slopText) {
+      out.push({ role: 'system', content: slopText });
+    }
+  }
+
+  if ((st.ephemeralNudge || '').trim()) {
+    const nudgeText = st.ephemeralNudge.trim();
+    out.push({
+      role: 'system',
+      content: `[Director Note for this turn only:]\n${nudgeText}`,
+    });
+    st.ephemeralNudge = '';
+    spindle.sendToFrontend({ type: 'nudge_updated', text: '' }, userId);
+  }
+
+  const snapshot = normalizeMessages(out);
+  st.prevPrompt = st.currPrompt;
+  st.currPrompt = snapshot;
+  st.analysis = analyzeCache(st.prevPrompt, st.currPrompt);
+  st.lastActivityAt = Date.now();
+
+  pushSnapshot(userId, chatId, context?.presetId || null).catch(() => {});
+  return out;
+}, 95);
+
 // === Live Turn Telemetry (TTFT & Tokens/sec) ===
 try {
   const resolveEventUser = (payload) => payload?.userId || payload?.user_id || lastActiveUserId || undefined;
