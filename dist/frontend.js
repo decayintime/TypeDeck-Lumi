@@ -8,9 +8,26 @@ const EXPAND_ID = 'tdl-expand-backdrop';
 const AUTOCLOSE_PAIRS = {
   '"': '"',
   '*': '*',
+  '_': '_',
+  '~': '~',
   '{': '}',
+  '[': ']',
+  '(': ')',
+  '<': '>',
+  '`': '`',
 };
 const AUTOCLOSE_CLOSERS = new Set(Object.values(AUTOCLOSE_PAIRS));
+
+const BAR_COLOR_PRESETS = [
+  { label: 'Theme', value: '' },
+  { label: 'Bone', value: '#e7e2d8' },
+  { label: 'Crimson', value: '#ef4444' },
+  { label: 'Amber', value: '#f59e0b' },
+  { label: 'Emerald', value: '#34d399' },
+  { label: 'Ice', value: '#38bdf8' },
+  { label: 'Violet', value: '#a78bfa' },
+  { label: 'Rose', value: '#fb7185' },
+];
 
 const ICONS = {
   bolt: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
@@ -53,6 +70,7 @@ const CSS_TEXT = `
   --tdl-text: var(--color-text, var(--text-primary, #e5e7eb));
   --tdl-muted: color-mix(in srgb, var(--tdl-text) 58%, transparent);
   --tdl-accent: var(--color-accent, var(--accent-primary, #c4b5fd));
+  --tdl-bar-color: var(--tdl-accent);
   --tdl-dock: color-mix(in srgb, var(--tdl-base) 68%, transparent);
   --tdl-panel: color-mix(in srgb, var(--tdl-base) 88%, transparent);
   --tdl-card: color-mix(in srgb, var(--tdl-text) 5%, transparent);
@@ -85,12 +103,12 @@ const CSS_TEXT = `
   background: var(--tdl-hover);
   overflow: hidden;
   cursor: pointer;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--tdl-accent) 45%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--tdl-bar-color) 40%, transparent);
 }
 .tdl-zen-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--tdl-accent), #34d399);
-  transition: width 0.25s ease;
+  background: var(--tdl-bar-color);
+  transition: width 0.25s ease, background 0.2s ease;
 }
 #${RAIL_ID}.zen .tdl-zen-hairline { display: flex; }
 #${RAIL_ID}.zen .tdl-ctx-bar,
@@ -129,9 +147,9 @@ const CSS_TEXT = `
 }
 .tdl-ctx-fill {
   height: 100%;
-  background: var(--tdl-accent);
+  background: var(--tdl-bar-color);
   border-radius: 999px 0 0 999px;
-  transition: width 0.25s ease, background 0.25s ease;
+  transition: width 0.25s ease, background 0.2s ease;
 }
 .tdl-ctx-fill.warn { background: #f59e0b; }
 .tdl-ctx-fill.danger { background: #ef4444; }
@@ -774,6 +792,34 @@ const CSS_TEXT = `
 }
 .tdl-star-btn:hover { background: var(--tdl-hover); color: #fcd34d; }
 .tdl-star-btn.fav { color: #fbbf24; }
+
+.tdl-swatch-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tdl-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  box-sizing: border-box;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.tdl-swatch:hover { transform: scale(1.1); }
+.tdl-swatch.active { border-color: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.5); }
+.tdl-color-picker {
+  width: 26px;
+  height: 24px;
+  border: 1px solid var(--tdl-border);
+  border-radius: 6px;
+  background: transparent;
+  padding: 1px;
+  cursor: pointer;
+}
 `;
 
 function esc(s) {
@@ -822,6 +868,7 @@ export function setup(ctx) {
   let charTab = 'all'; // 'all' | 'favs'
   let viewingCharFolder = null; // { id, name, loading, chats }
   let charactersCache = [];
+  let hostCharMeta = { folderByCharId: new Map(), favIds: new Set() };
   let draftTokens = 0;
   let draftTimer = null;
   let ttlTimer = null;
@@ -836,7 +883,131 @@ export function setup(ctx) {
     cleanupFns.push(() => styleEl.remove());
   }
 
-  function openExpandModal(title, initialValue, onDone) {
+  // === Sync Native Lumiverse Character Folders & Favorites ===
+  function extractHostCharOrgFromObj(obj, folderByCharId, favIds) {
+    if (!obj || typeof obj !== 'object') return;
+
+    const favLists = [
+      obj.favoriteCharacterIds,
+      obj.favorite_character_ids,
+      obj.favorites,
+      obj.characterFavorites,
+      obj.character_favorites,
+      obj.characterBrowser?.favoriteIds,
+      obj.characterBrowser?.favorites,
+    ];
+    for (const arr of favLists) {
+      if (Array.isArray(arr)) {
+        for (const id of arr) {
+          if (typeof id === 'string' || typeof id === 'number') favIds.add(String(id));
+        }
+      }
+    }
+
+    const folderArrays = [
+      obj.characterFolders,
+      obj.character_folders,
+      obj.folders,
+      obj.characterBrowser?.folders,
+      obj.characterOrganization?.folders,
+    ];
+    const folderIdToName = new Map();
+
+    for (const arr of folderArrays) {
+      if (!Array.isArray(arr)) continue;
+      for (const f of arr) {
+        if (!f || typeof f !== 'object') continue;
+        const fname = String(f.name || f.title || f.label || '').trim();
+        if (!fname) continue;
+        if (f.id) folderIdToName.set(String(f.id), fname);
+
+        const memberLists = [f.characterIds, f.character_ids, f.items, f.members, f.ids];
+        for (const members of memberLists) {
+          if (!Array.isArray(members)) continue;
+          for (const cid of members) {
+            if (typeof cid === 'string' || typeof cid === 'number') {
+              folderByCharId.set(String(cid), fname);
+            } else if (cid && typeof cid === 'object' && cid.id) {
+              folderByCharId.set(String(cid.id), fname);
+            }
+          }
+        }
+      }
+    }
+
+    const folderMaps = [
+      obj.characterFolderMap,
+      obj.character_folder_map,
+      obj.characterFoldersMap,
+      obj.characterBrowser?.folderMap,
+    ];
+    for (const mapObj of folderMaps) {
+      if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) continue;
+      for (const [cid, val] of Object.entries(mapObj)) {
+        if (!val) continue;
+        const resolved = folderIdToName.get(String(val)) || String(val).trim();
+        if (resolved) folderByCharId.set(String(cid), resolved);
+      }
+    }
+  }
+
+  async function syncHostCharacterFolders() {
+    const folderByCharId = new Map();
+    const favIds = new Set();
+
+    // 1. Check Lumiverse REST settings & folder endpoints
+    const endpoints = ['/api/v1/settings', '/api/v1/character-folders', '/api/v1/characters/folders'];
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, { credentials: 'include' });
+        if (!res.ok) continue;
+        const json = await res.json();
+        if (Array.isArray(json)) {
+          extractHostCharOrgFromObj({ folders: json }, folderByCharId, favIds);
+        } else if (json && typeof json === 'object') {
+          extractHostCharOrgFromObj(json, folderByCharId, favIds);
+          if (json.data && typeof json.data === 'object') {
+            extractHostCharOrgFromObj(Array.isArray(json.data) ? { folders: json.data } : json.data, folderByCharId, favIds);
+          }
+          if (json.settings && typeof json.settings === 'object') {
+            extractHostCharOrgFromObj(json.settings, folderByCharId, favIds);
+          }
+        }
+      } catch {}
+    }
+
+    // 2. Check localStorage fallback (some Lumiverse client preferences live here)
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || '';
+        if (!/folder|char|lumi|fav/i.test(k)) continue;
+        const raw = localStorage.getItem(k);
+        if (!raw || (raw[0] !== '{' && raw[0] !== '[')) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            extractHostCharOrgFromObj({ folders: parsed }, folderByCharId, favIds);
+          } else if (parsed && typeof parsed === 'object') {
+            extractHostCharOrgFromObj(parsed, folderByCharId, favIds);
+          }
+        } catch {}
+      }
+    } catch {}
+
+    hostCharMeta = { folderByCharId, favIds };
+    applyHostMetaToChars();
+  }
+
+  function applyHostMetaToChars() {
+    if (!charactersCache.length) return;
+    for (const c of charactersCache) {
+      const hostFolder = hostCharMeta.folderByCharId.get(c.id);
+      if (hostFolder) c.folder = hostFolder;
+      if (hostCharMeta.favIds.has(c.id)) c.isFavorite = true;
+    }
+  }
+
+  function openExpandModal(title, initialValue, onDone, readOnly = false) {
     let backdrop = document.getElementById(EXPAND_ID);
     if (!backdrop) {
       backdrop = document.createElement('div');
@@ -850,11 +1021,11 @@ export function setup(ctx) {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <span class="tdl-pop-title">${esc(title)}</span>
           <div style="display:flex;gap:6px;">
-            <button type="button" class="tdl-btn" id="tdl-exp-cancel">Cancel</button>
-            <button type="button" class="tdl-btn primary" id="tdl-exp-done">Done</button>
+            <button type="button" class="tdl-btn" id="tdl-exp-cancel">${readOnly ? 'Close' : 'Cancel'}</button>
+            ${readOnly ? '' : '<button type="button" class="tdl-btn primary" id="tdl-exp-done">Done</button>'}
           </div>
         </div>
-        <textarea class="tdl-expand-ta" id="tdl-exp-ta">${esc(initialValue || '')}</textarea>
+        <textarea class="tdl-expand-ta" id="tdl-exp-ta" ${readOnly ? 'readonly' : ''}>${esc(initialValue || '')}</textarea>
       </div>
     `;
     backdrop.classList.add('open');
@@ -865,7 +1036,7 @@ export function setup(ctx) {
     const close = () => backdrop.classList.remove('open');
     backdrop.querySelector('#tdl-exp-cancel')?.addEventListener('click', close);
     backdrop.querySelector('#tdl-exp-done')?.addEventListener('click', () => {
-      onDone(ta.value);
+      if (onDone) onDone(ta.value);
       close();
     });
   }
@@ -923,6 +1094,17 @@ export function setup(ctx) {
     return null;
   }
 
+  function getActiveConnectionIdHint() {
+    try {
+      const id =
+        ctx.state?.get?.('connection.activeId') ||
+        ctx.state?.get?.('connections.activeId') ||
+        ctx.state?.get?.('connection.active')?.id;
+      if (id) return String(id);
+    } catch {}
+    return null;
+  }
+
   function locateBlockInPresetDrawer(blockId, blockName) {
     const wantName = String(blockName || '').trim().toLowerCase();
     const wantId = String(blockId || '').trim();
@@ -936,49 +1118,77 @@ export function setup(ctx) {
       if (wantId) {
         matchEl =
           document.querySelector(`[data-block-id="${CSS.escape(wantId)}"]`) ||
+          document.querySelector(`[data-prompt-id="${CSS.escape(wantId)}"]`) ||
           document.querySelector(`[data-id="${CSS.escape(wantId)}"]`);
       }
 
       if (!matchEl && wantName) {
-        const candidates = document.querySelectorAll('aside *, [role="dialog"] *, [class*="drawer"] *, [class*="preset"] *');
+        const candidates = document.querySelectorAll('aside *, [role="dialog"] *, [class*="drawer"] *, [class*="preset"] *, [class*="loom"] *, [class*="block"] *');
+        let fuzzyEl = null;
         for (const el of candidates) {
           if (rootEl && rootEl.contains(el)) continue;
-          if (el.children.length > 2) continue;
+          if (el.children.length > 3) continue;
           const txt = (el.textContent || '').trim().toLowerCase();
+          if (!txt) continue;
           if (txt === wantName) {
             matchEl = el.closest('button, li, [role="listitem"], [class*="block"], [class*="item"], div') || el;
             break;
           }
+          if (!fuzzyEl && txt.length < wantName.length + 24 && txt.includes(wantName)) {
+            fuzzyEl = el.closest('button, li, [role="listitem"], [class*="block"], [class*="item"], div') || el;
+          }
         }
+        if (!matchEl && fuzzyEl) matchEl = fuzzyEl;
       }
 
       if (matchEl) {
         matchEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         matchEl.classList.add('tdl-locate-flash');
-        setTimeout(() => matchEl.classList.remove('tdl-locate-flash'), 2200);
+        setTimeout(() => matchEl.classList.remove('tdl-locate-flash'), 2400);
+        // Click edit/row button inside matched block to open it in the Loom editor
+        const clickTarget =
+          matchEl.querySelector('button[aria-label*="edit" i], button[title*="edit" i]') ||
+          (matchEl.tagName === 'BUTTON' ? matchEl : matchEl.querySelector('button'));
+        if (clickTarget && !clickTarget.querySelector('input[type="checkbox"]')) {
+          try { clickTarget.click(); } catch {}
+        }
         return;
       }
 
-      if (attempts < 10) {
-        setTimeout(scan, 200);
+      if (attempts < 14) {
+        setTimeout(scan, 220);
       }
     };
 
-    setTimeout(scan, 280);
+    setTimeout(scan, 320);
   }
 
-  async function jumpToPromptBlock(blockId = null, blockName = null) {
+  async function jumpToPromptBlock(blockId = null, blockName = null, fallbackRole = null, fallbackPreview = '') {
     closePop();
+
+    // If user clicked a chat history message block, show its preview or scroll chat
+    if ((fallbackRole === 'user' || fallbackRole === 'assistant') && !blockId && !blockName) {
+      if (fallbackPreview) {
+        openExpandModal(`Sent ${fallbackRole} Block`, fallbackPreview, null, true);
+      }
+      return;
+    }
 
     let openedDirect = false;
     try {
       const surfaces = ctx.host?.surfaces;
       if (surfaces?.list && surfaces?.invoke) {
         const all = surfaces.list(['drawer_tab', 'settings_tab', 'command', 'route']) || [];
-        const match = all.find(t => {
-          const hay = `${t.id || ''} ${t.label || ''} ${t.description || ''} ${(t.keywords || []).join(' ')}`.toLowerCase();
-          return hay.includes('preset') || hay.includes('loom') || hay.includes('prompt');
-        });
+        const match =
+          all.find(t => t.kind === 'drawer_tab' && /^(loom|presets?)$/i.test(String(t.id || ''))) ||
+          all.find(t => {
+            const hay = `${t.id || ''} ${t.label || ''} ${t.description || ''} ${(t.keywords || []).join(' ')}`.toLowerCase();
+            return t.kind === 'drawer_tab' && (hay.includes('preset') || hay.includes('loom') || hay.includes('prompt'));
+          }) ||
+          all.find(t => {
+            const hay = `${t.id || ''} ${t.label || ''}`.toLowerCase();
+            return hay.includes('preset') || hay.includes('loom');
+          });
         if (match?.id && match?.kind) {
           await surfaces.invoke({ kind: match.kind, id: match.id });
           openedDirect = true;
@@ -994,6 +1204,8 @@ export function setup(ctx) {
 
     if (blockId || blockName) {
       locateBlockInPresetDrawer(blockId, blockName);
+    } else if (fallbackPreview) {
+      openExpandModal('Sent System Block (Squashed / Dynamic)', fallbackPreview, null, true);
     }
   }
 
@@ -1064,6 +1276,12 @@ export function setup(ctx) {
     const cfg = state?.config || {};
     rootEl.classList.toggle('zen', Boolean(cfg.zenMode));
 
+    if (cfg.barColor) {
+      rootEl.style.setProperty('--tdl-bar-color', cfg.barColor);
+    } else {
+      rootEl.style.removeProperty('--tdl-bar-color');
+    }
+
     const max = Math.max(1, Number(state?.breakdown?.max || state?.sampler?.max_context || 32768));
     const used = Math.max(0, Number(state?.breakdown?.totalUsed || 0));
     const usedPct = Math.min(100, (used / max) * 100);
@@ -1083,8 +1301,8 @@ export function setup(ctx) {
 
     if (fillEl) {
       fillEl.style.width = `${usedPct.toFixed(1)}%`;
-      fillEl.classList.toggle('warn', usedPct >= 75 && usedPct < 90);
-      fillEl.classList.toggle('danger', usedPct >= 90);
+      fillEl.classList.toggle('warn', !cfg.barColor && usedPct >= 75 && usedPct < 90);
+      fillEl.classList.toggle('danger', !cfg.barColor && usedPct >= 90);
     }
     if (draftFillEl) draftFillEl.style.width = `${draftPct.toFixed(1)}%`;
     if (zenFillEl) zenFillEl.style.width = `${Math.min(100, usedPct + draftPct).toFixed(1)}%`;
@@ -1188,14 +1406,28 @@ export function setup(ctx) {
 
     if (name === 'analyzer') {
       renderAnalyzerPop(pop);
-      ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId(), activePresetId: getActivePresetIdHint() });
+      ctx.sendToBackend({
+        type: 'get_state',
+        chatId: getActiveChatId(),
+        activePresetId: getActivePresetIdHint(),
+        connectionId: getActiveConnectionIdHint(),
+      });
     } else if (name === 'preset') {
       renderPresetPop(pop);
-      ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId(), activePresetId: getActivePresetIdHint() });
+      ctx.sendToBackend({
+        type: 'get_state',
+        chatId: getActiveChatId(),
+        activePresetId: getActivePresetIdHint(),
+        connectionId: getActiveConnectionIdHint(),
+      });
     } else if (name === 'nudge') {
       renderNudgePop(pop);
     } else if (name === 'chars') {
       renderCharsPop(pop);
+      syncHostCharacterFolders().then(() => {
+        const p = rootEl?.querySelector('#tdl-pop');
+        if (p && activePop === 'chars' && !viewingCharFolder) renderCharsPop(p);
+      });
       ctx.sendToBackend({ type: 'list_characters' });
     }
   }
@@ -1309,7 +1541,7 @@ export function setup(ctx) {
               <div class="tdl-acc-body" style="font-size:11px;line-height:1.4;">
                 <div><b style="color:#fca5a5;">Before:</b> ${esc(a.diff.before)}</div>
                 <div><b style="color:#86efac;">After:</b> ${esc(a.diff.after)}</div>
-                <button type="button" class="tdl-btn primary tdl-jump-prompt" data-bid="${esc(a.matchedBlockId || '')}" data-bname="${esc(a.matchedBlockName || '')}" style="margin-top:4px;">
+                <button type="button" class="tdl-btn primary tdl-jump-prompt" data-bid="${esc(a.matchedBlockId || '')}" data-bname="${esc(a.matchedBlockName || '')}" data-brole="${esc(a.breakRole || '')}" style="margin-top:4px;">
                   ↗ Open Source${a.matchedBlockName ? `: ${esc(a.matchedBlockName)}` : ''}
                 </button>
               </div>
@@ -1327,8 +1559,8 @@ export function setup(ctx) {
               <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Sent Prompt Blocks (${sent.length})</span></span>
             </button>
             <div class="tdl-acc-body" style="max-height:175px;overflow-y:auto;">
-              ${sent.map(b => `
-                <button type="button" class="tdl-btn tdl-jump-prompt" data-bid="${esc(b.matchedBlockId || '')}" data-bname="${esc(b.matchedBlockName || '')}" style="display:flex;align-items:center;gap:6px;text-align:left;font-weight:400;padding:5px 7px;">
+              ${sent.map((b, sidx) => `
+                <button type="button" class="tdl-btn tdl-jump-prompt" data-sidx="${sidx}" data-bid="${esc(b.matchedBlockId || '')}" data-bname="${esc(b.matchedBlockName || '')}" data-brole="${esc(b.role)}" style="display:flex;align-items:center;gap:6px;text-align:left;font-weight:400;padding:5px 7px;">
                   <span style="color:var(--tdl-muted);font-weight:700;flex-shrink:0;">#${b.index}</span>
                   <span style="font-size:10px;padding:1px 5px;border-radius:4px;background:var(--tdl-hover);flex-shrink:0;">${esc(b.role)}</span>
                   <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tdl-muted);">${esc(b.matchedBlockName ? `[${b.matchedBlockName}] ${b.preview}` : b.preview)}</span>
@@ -1341,7 +1573,7 @@ export function setup(ctx) {
         ` : ''}
 
         <div class="tdl-note">
-          <b>Note:</b> If <b>Squash System Messages</b> (or Collapse into single user message) is enabled in your preset, or a block comes from a dynamic <code>{{macro}}</code>, multiple prompts merge into one block so jumping may open the Preset Editor top instead of a single block.
+          <b>Note:</b> If <b>Squash System Messages</b> (or Collapse into single user message) is enabled in your preset, or a block comes from a dynamic <code>{{macro}}</code>, multiple prompts merge into one block so jumping may open the Preset Editor top or show the sent block preview instead.
         </div>
 
         ${dbg ? `
@@ -1352,8 +1584,8 @@ export function setup(ctx) {
             </button>
             <div class="tdl-acc-body" style="font-size:10px;color:var(--tdl-muted);font-family:monospace;line-height:1.45;">
               <div>Preset: ${esc(state?.activePresetName || 'none')} (${esc(state?.activePresetId || 'null')})</div>
+              <div>ConnId: ${esc(dbg.connId || 'none')}</div>
               <div>MaxCtx: ${esc(bd.max)} via ${esc(dbg.ctxHit || 'fallback')}</div>
-              <div>ParamKeys: ${esc((dbg.paramKeys || []).join(', ') || '(none)')}</div>
               <div>Tabs: ${esc((dbg.drawerTabIds || []).join(', ') || '(none)')}</div>
             </div>
           </div>
@@ -1364,7 +1596,9 @@ export function setup(ctx) {
     `;
 
     pop.querySelector('#tdl-open-loom')?.addEventListener('click', () => jumpToPromptBlock(null, null));
-    pop.querySelector('#tdl-pop-warm')?.addEventListener('click', () => ctx.sendToBackend({ type: 'warm_cache' }));
+    pop.querySelector('#tdl-pop-warm')?.addEventListener('click', () => {
+      ctx.sendToBackend({ type: 'warm_cache', connectionId: getActiveConnectionIdHint() });
+    });
 
     pop.querySelectorAll('[data-acc]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1374,12 +1608,19 @@ export function setup(ctx) {
 
     pop.querySelectorAll('.tdl-jump-prompt').forEach(btn => {
       btn.addEventListener('click', () => {
-        jumpToPromptBlock(btn.dataset.bid || null, btn.dataset.bname || null);
+        const sidx = btn.dataset.sidx != null ? parseInt(btn.dataset.sidx, 10) : -1;
+        const sentObj = sidx >= 0 ? sent[sidx] : null;
+        jumpToPromptBlock(
+          btn.dataset.bid || null,
+          btn.dataset.bname || null,
+          btn.dataset.brole || null,
+          sentObj?.fullPreview || sentObj?.preview || ''
+        );
       });
     });
   }
 
-  // === 2. Quick Preset & Samplers Popover ===
+  // === 2. Quick Preset, Samplers & Bar Appearance Popover ===
   function renderPresetPop(pop) {
     const cfg = state?.config || {};
     const s = state?.sampler || {
@@ -1393,6 +1634,7 @@ export function setup(ctx) {
     };
     const presets = state?.presets || [];
     const blocks = state?.blocks || [];
+    const activeColor = cfg.barColor || '';
 
     pop.innerHTML = `
       <div class="tdl-pop-head">
@@ -1449,6 +1691,21 @@ export function setup(ctx) {
           </div>
         </div>
 
+        <div class="tdl-acc" id="tdl-barcolor-acc">
+          <button type="button" class="tdl-acc-head" data-acc="tdl-barcolor-acc">
+            <span class="tdl-acc-left"><span class="tdl-caret">▶</span><span>Progress Bar Color</span></span>
+            <span class="tdl-dot" style="width:11px;height:11px;background:${activeColor ? esc(activeColor) : 'var(--tdl-accent)'};border:1px solid var(--tdl-border);"></span>
+          </button>
+          <div class="tdl-acc-body">
+            <div class="tdl-swatch-row">
+              ${BAR_COLOR_PRESETS.map(sw => `
+                <button type="button" class="tdl-swatch ${activeColor === sw.value ? 'active' : ''}" data-barcol="${esc(sw.value)}" title="${esc(sw.label)}" style="background:${sw.value || 'var(--tdl-accent)'};"></button>
+              `).join('')}
+              <input type="color" class="tdl-color-picker" id="tdl-barcol-picker" value="${activeColor || '#c4b5fd'}" title="Pick custom bar color">
+            </div>
+          </div>
+        </div>
+
         <div class="tdl-row">
           <div>
             <div style="font-size:12px;font-weight:600;">Remember Temp Per Chat</div>
@@ -1463,7 +1720,7 @@ export function setup(ctx) {
         <div class="tdl-row">
           <div>
             <div style="font-size:12px;font-weight:600;">Auto-Close Markdown</div>
-            <div style="font-size:10.5px;color:var(--tdl-muted);">Pairs *, **, ***, {{, and " in composer</div>
+            <div style="font-size:10.5px;color:var(--tdl-muted);">*, **, ***, _, ~, ", {{, [, (, &lt;, \`</div>
           </div>
           <label class="tdl-switch">
             <input type="checkbox" id="tdl-autoclose-cb" ${cfg.autocloseEnabled !== false ? 'checked' : ''}>
@@ -1484,12 +1741,27 @@ export function setup(ctx) {
       });
     });
 
+    pop.querySelectorAll('.tdl-swatch').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ctx.sendToBackend({ type: 'save_config', patch: { barColor: btn.dataset.barcol || '' } });
+      });
+    });
+
+    pop.querySelector('#tdl-barcol-picker')?.addEventListener('change', (e) => {
+      ctx.sendToBackend({ type: 'save_config', patch: { barColor: e.target.value } });
+    });
+
     pop.querySelector('#tdl-preset-sel')?.addEventListener('change', async (e) => {
       const presetId = e.target.value;
       try {
         await ctx.host?.surfaces?.invoke?.({ kind: 'entity_action', id: 'switch_preset' }, { presetId });
       } catch {}
-      setTimeout(() => ctx.sendToBackend({ type: 'get_state', chatId: getActiveChatId(), activePresetId: presetId }), 260);
+      setTimeout(() => ctx.sendToBackend({
+        type: 'get_state',
+        chatId: getActiveChatId(),
+        activePresetId: presetId,
+        connectionId: getActiveConnectionIdHint(),
+      }), 260);
     });
 
     const tempRng = pop.querySelector('#tdl-temp-rng');
@@ -1915,7 +2187,7 @@ export function setup(ctx) {
     }
   }
 
-  // === 4. Quick Character Switcher (Folders + Favorites Tab + Per-Char Chat Folder) ===
+  // === 4. Quick Character Switcher (Synced Folders + Favorites Tab + Searchable Chat Folder) ===
   async function openSpecificChat(chatId) {
     closePop();
     try {
@@ -1934,27 +2206,13 @@ export function setup(ctx) {
         <div class="tdl-pop-head">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;">
             <button type="button" class="tdl-btn" id="tdl-cf-back" style="padding:3px 7px;font-size:10.5px;">← Back</button>
-            <span class="tdl-pop-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.name)} · Chats</span>
+            <span class="tdl-pop-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.name)} · Chats (${f.chats.length})</span>
           </div>
           <button type="button" class="tdl-btn primary" id="tdl-cf-new" style="padding:3px 8px;font-size:10.5px;">+ New</button>
         </div>
         <div class="tdl-pop-body">
-          ${f.loading
-            ? `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:16px;">Loading chat folder...</div>`
-            : !f.chats.length
-              ? `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:16px;">No saved chats for ${esc(f.name)} yet.</div>`
-              : `<div style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto;">
-                  ${f.chats.map(ch => `
-                    <button type="button" class="tdl-char-card tdl-open-chat-row" data-chatid="${esc(ch.id)}" style="flex-direction:column;align-items:stretch;gap:3px;">
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                        <span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.title)}</span>
-                        <span style="font-size:10px;color:var(--tdl-muted);flex-shrink:0;">${ch.messageCount ? `${ch.messageCount} msgs` : ''}${ch.updatedAt ? ` · ${fmtShortDate(ch.updatedAt)}` : ''}</span>
-                      </div>
-                      ${ch.preview ? `<div style="font-size:10.5px;color:var(--tdl-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.preview)}</div>` : ''}
-                    </button>
-                  `).join('')}
-                </div>`
-          }
+          <input type="text" class="tdl-input" id="tdl-cf-q" placeholder="Search chats in ${esc(f.name)}...">
+          <div id="tdl-cf-list" style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;"></div>
         </div>
       `;
 
@@ -1969,9 +2227,40 @@ export function setup(ctx) {
         await ctx.host?.surfaces?.invoke?.({ kind: 'entity_action', id: 'character_chat' }, { characterId: cid, mode: 'new' });
       });
 
-      pop.querySelectorAll('.tdl-open-chat-row').forEach(btn => {
-        btn.addEventListener('click', () => openSpecificChat(btn.dataset.chatid));
-      });
+      const drawChats = (q = '') => {
+        const listEl = pop.querySelector('#tdl-cf-list');
+        if (!listEl) return;
+        if (f.loading) {
+          listEl.innerHTML = `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:16px;">Loading chat folder...</div>`;
+          return;
+        }
+        const query = q.trim().toLowerCase();
+        const filtered = f.chats.filter(ch =>
+          !query ||
+          ch.title.toLowerCase().includes(query) ||
+          (ch.preview || '').toLowerCase().includes(query)
+        );
+        if (!filtered.length) {
+          listEl.innerHTML = `<div style="font-size:11.5px;color:var(--tdl-muted);text-align:center;padding:16px;">${query ? 'No matching chats.' : `No saved chats for ${esc(f.name)} yet.`}</div>`;
+          return;
+        }
+        listEl.innerHTML = filtered.map(ch => `
+          <button type="button" class="tdl-char-card tdl-open-chat-row" data-chatid="${esc(ch.id)}" style="flex-direction:column;align-items:stretch;gap:3px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.title)}</span>
+              <span style="font-size:10px;color:var(--tdl-muted);flex-shrink:0;">${ch.messageCount ? `${ch.messageCount} msgs` : ''}${ch.updatedAt ? ` · ${fmtShortDate(ch.updatedAt)}` : ''}</span>
+            </div>
+            ${ch.preview ? `<div style="font-size:10.5px;color:var(--tdl-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.preview)}</div>` : ''}
+          </button>
+        `).join('');
+
+        listEl.querySelectorAll('.tdl-open-chat-row').forEach(btn => {
+          btn.addEventListener('click', () => openSpecificChat(btn.dataset.chatid));
+        });
+      };
+
+      pop.querySelector('#tdl-cf-q')?.addEventListener('input', e => drawChats(e.target.value));
+      drawChats('');
       return;
     }
 
@@ -2004,7 +2293,7 @@ export function setup(ctx) {
         <img class="tdl-char-avatar" src="${esc(c.avatarUrl)}" alt="" onerror="this.style.visibility='hidden'">
         <div style="min-width:0;flex:1;">
           <div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</div>
-          <div style="font-size:10.5px;color:var(--tdl-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc((c.tags || []).join(' · ') || c.creator || 'Character')}</div>
+          <div style="font-size:10.5px;color:var(--tdl-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc((c.tags || []).slice(0, 3).join(' · ') || c.creator || 'Character')}</div>
         </div>
         <button type="button" class="tdl-star-btn ${c.isFavorite ? 'fav' : ''}" data-fav-cid="${esc(c.id)}" title="${c.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}">${c.isFavorite ? '★' : '☆'}</button>
         <button type="button" class="tdl-btn tdl-char-folder" data-cid="${esc(c.id)}" data-cname="${esc(c.name)}" style="padding:5px 7px;" title="Open chat folder">${ICONS.folder}</button>
@@ -2171,7 +2460,7 @@ export function setup(ctx) {
     warmBtn?.addEventListener('click', () => {
       const lbl = warmBtn.querySelector('#tdl-warm-lbl');
       if (lbl) lbl.textContent = '...';
-      ctx.sendToBackend({ type: 'warm_cache' });
+      ctx.sendToBackend({ type: 'warm_cache', connectionId: getActiveConnectionIdHint() });
     });
     warmBtn?.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -2191,7 +2480,7 @@ export function setup(ctx) {
     rootEl.querySelector('#tdl-char-btn')?.addEventListener('click', () => togglePop('chars'));
   }
 
-  // === Auto-Close Markdown (*, **, ***, {, {{, ") & Live Draft Token Preview ===
+  // === Auto-Close Markdown (*, **, ***, _, __, ~, ~~, {, {{, [, (, <, ", `) ===
   const onBeforeInput = (e) => {
     if (state?.config?.autocloseEnabled === false) return;
     const el = e.target;
@@ -2229,6 +2518,7 @@ export function setup(ctx) {
       return;
     }
 
+    // Expand * -> ** -> *** (capped at 3)
     if (ch === '*' && prev === '*' && next === '*') {
       const left = countRunLeft(val, start, '*');
       const right = countRunRight(val, end, '*');
@@ -2241,6 +2531,20 @@ export function setup(ctx) {
       }
     }
 
+    // Expand ~ -> ~~ and _ -> __ (capped at 2)
+    if ((ch === '~' || ch === '_') && prev === ch && next === ch) {
+      const left = countRunLeft(val, start, ch);
+      const right = countRunRight(val, end, ch);
+      if (left < 2 && right >= left) {
+        e.preventDefault();
+        el.value = val.slice(0, start) + ch + ch + val.slice(end);
+        el.setSelectionRange(start + 1, start + 1);
+        dispatchInput();
+        return;
+      }
+    }
+
+    // Expand { -> {{ (capped at 2)
     if (ch === '{' && prev === '{' && next === '}') {
       const left = countRunLeft(val, start, '{');
       const right = countRunRight(val, end, '}');
@@ -2255,7 +2559,7 @@ export function setup(ctx) {
 
     if (AUTOCLOSE_CLOSERS.has(ch) && next === ch) {
       const isSym = AUTOCLOSE_PAIRS[ch] === ch;
-      if (!isSym || ch === '*' || prev !== ch) {
+      if (!isSym || ch === '*' || ch === '~' || ch === '_' || prev !== ch) {
         e.preventDefault();
         el.setSelectionRange(start + 1, start + 1);
         return;
@@ -2324,6 +2628,7 @@ export function setup(ctx) {
       renderRail();
     } else if (msg.type === 'characters_list') {
       charactersCache = msg.characters || [];
+      applyHostMetaToChars();
       const pop = rootEl?.querySelector('#tdl-pop');
       if (pop && activePop === 'chars' && !viewingCharFolder) renderCharsPop(pop);
     } else if (msg.type === 'char_chats_list') {
@@ -2352,10 +2657,20 @@ export function setup(ctx) {
       lastChatId = currChatId;
       lastPresetId = currPresetId;
       draftTokens = 0;
-      ctx.sendToBackend({ type: 'chat_changed', chatId: currChatId, activePresetId: currPresetId });
+      ctx.sendToBackend({
+        type: 'chat_changed',
+        chatId: currChatId,
+        activePresetId: currPresetId,
+        connectionId: getActiveConnectionIdHint(),
+      });
     } else if (currPresetId && currPresetId !== lastPresetId) {
       lastPresetId = currPresetId;
-      ctx.sendToBackend({ type: 'get_state', chatId: currChatId, activePresetId: currPresetId });
+      ctx.sendToBackend({
+        type: 'get_state',
+        chatId: currChatId,
+        activePresetId: currPresetId,
+        connectionId: getActiveConnectionIdHint(),
+      });
     }
   });
   observer.observe(document.body, { childList: true, subtree: true });
@@ -2367,7 +2682,13 @@ export function setup(ctx) {
   cleanupFns.push(() => clearInterval(ttlTimer));
 
   ensureMounted();
-  ctx.sendToBackend({ type: 'init', chatId: getActiveChatId(), activePresetId: getActivePresetIdHint() });
+  syncHostCharacterFolders();
+  ctx.sendToBackend({
+    type: 'init',
+    chatId: getActiveChatId(),
+    activePresetId: getActivePresetIdHint(),
+    connectionId: getActiveConnectionIdHint(),
+  });
 
   return () => teardown();
 }
