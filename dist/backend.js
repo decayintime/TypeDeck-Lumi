@@ -41,8 +41,11 @@ const SIM_STOPWORDS = new Set([
 function getDefaultConfig() {
   return {
     ttlMinutes: 5,
+    cacheWarmerEnabled: true,
     zenMode: false,
-    barColor: '', // '' = theme accent, or custom hex like '#e7e2d8'
+    barColorMode: 'theme', // 'theme' | 'char' | 'gradient' | 'hex'
+    barGradient: 'aurora',
+    barColor: '#c4b5fd',
     autocloseEnabled: true,
     perChatTempEnabled: false,
     chatTemps: {},
@@ -64,6 +67,7 @@ function getUserState(userId = '__default__') {
     userStates.set(key, {
       config: null,
       activeChatId: null,
+      activeCharId: null,
       hintPresetId: null,
       lastConnectionId: null,
       ephemeralNudge: '',
@@ -99,7 +103,10 @@ async function loadUserConfig(userId) {
       st.config = {
         ...base,
         ...parsed,
-        barColor: typeof parsed.barColor === 'string' ? parsed.barColor : '',
+        cacheWarmerEnabled: parsed.cacheWarmerEnabled !== false,
+        barColorMode: ['theme', 'char', 'gradient', 'hex'].includes(parsed.barColorMode) ? parsed.barColorMode : (parsed.barColor ? 'hex' : 'theme'),
+        barGradient: typeof parsed.barGradient === 'string' && parsed.barGradient ? parsed.barGradient : 'aurora',
+        barColor: typeof parsed.barColor === 'string' && parsed.barColor ? parsed.barColor : '#c4b5fd',
         chatTemps: parsed.chatTemps && typeof parsed.chatTemps === 'object' ? parsed.chatTemps : {},
         stickyNudges: parsed.stickyNudges && typeof parsed.stickyNudges === 'object' ? parsed.stickyNudges : {},
         customBannedWords: Array.isArray(parsed.customBannedWords) ? parsed.customBannedWords : [],
@@ -526,7 +533,6 @@ function matchSentBlockToPreset(sentContent, presetBlocks) {
   const normSent = String(sentContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
   if (normSent.length < 8) return null;
 
-  // Check XML tag header match first (e.g. <prose_rules>, <npc_voice>, <pacing>)
   const tagMatch = normSent.match(/^<([a-z0-9_-]{3,40})>/);
   if (tagMatch) {
     const tagToken = `<${tagMatch[1]}>`;
@@ -670,6 +676,21 @@ async function safeBlockUpdate(presetId, blockId, input, userId) {
   }
 }
 
+async function getActiveChatAvatarUrl(chatId, userId) {
+  if (!chatId || !spindle.chats?.get) return null;
+  try {
+    let chat = null;
+    try {
+      chat = await spindle.chats.get(chatId);
+    } catch {
+      if (userId) chat = await spindle.chats.get(chatId, userId);
+    }
+    const charId = chat?.character_id || chat?.characterId || chat?.character?.id || null;
+    if (charId) return `/api/v1/characters/${encodeURIComponent(String(charId))}/avatar`;
+  } catch {}
+  return null;
+}
+
 async function estimateChatHistoryTokensSafe(chatId, userId) {
   if (!chatId) return 0;
   try {
@@ -761,12 +782,13 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
   if (chatId) st.activeChatId = chatId;
   if (presetIdOverride) st.hintPresetId = presetIdOverride;
 
-  const [{ preset, blockStates, activeSource }, presetsRaw, activeConn, fallbackChatTok, drawerTabs] = await Promise.all([
+  const [{ preset, blockStates, activeSource }, presetsRaw, activeConn, fallbackChatTok, drawerTabs, activeCharAvatarUrl] = await Promise.all([
     getActivePresetWithStates(chatId, userId, st.hintPresetId),
     safePresetList(userId),
     getActiveConnectionSafe(userId),
     st.currPrompt?.length ? Promise.resolve(0) : estimateChatHistoryTokensSafe(chatId, userId),
     getDrawerTabsSafe(userId),
+    getActiveChatAvatarUrl(chatId, userId),
   ]);
 
   if (activeConn?.id && !st.lastConnectionId) {
@@ -793,9 +815,10 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
       role: b.role,
       tokens: b.tokens,
       preview: b.content.replace(/\s+/g, ' ').trim().slice(0, 88) || '(empty)',
-      fullPreview: b.content.slice(0, 1200),
+      fullPreview: b.content.slice(0, 12000),
       matchedBlockId: matched ? matched.id : null,
       matchedBlockName: matched ? matched.name : null,
+      matchedBlockEnabled: matched ? matched.enabled : null,
     };
   });
 
@@ -806,12 +829,14 @@ async function buildFullSnapshot(userId, chatIdOverride = null, presetIdOverride
       ...enrichedAnalysis,
       matchedBlockId: sb.matchedBlockId,
       matchedBlockName: sb.matchedBlockName,
+      fullPreview: sb.fullPreview,
     };
   }
 
   return {
     type: 'state_snapshot',
     chatId,
+    activeCharAvatarUrl,
     config: cfg,
     ephemeralNudge: st.ephemeralNudge,
     lastActivityAt: st.lastActivityAt,
@@ -1071,6 +1096,12 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
 
       case 'warm_cache': {
+        const cfg = await loadUserConfig(userId);
+        if (cfg.cacheWarmerEnabled === false) {
+          spindle.toast?.info?.('Cache Warmer is disabled in settings.', userId);
+          spindle.sendToFrontend({ type: 'warm_done', ok: false }, userId);
+          return;
+        }
         if (!st.currPrompt || !st.currPrompt.length) {
           spindle.toast?.warning?.('Send at least one message first to build a prompt prefix.', userId);
           spindle.sendToFrontend({ type: 'warm_done', ok: false }, userId);
@@ -1171,6 +1202,56 @@ spindle.onFrontendMessage(async (payload, userId) => {
             await saveUserConfig(userId, { chatTemps: cfg.chatTemps });
           }
         }
+        await pushSnapshot(userId);
+        break;
+      }
+
+      case 'get_block_detail': {
+        const blockId = String(payload.blockId || '');
+        if (!blockId) return;
+        const { preset, blockStates } = await getActivePresetWithStates(st.activeChatId, userId, st.hintPresetId);
+        let rawBlocks = Array.isArray(preset?.prompt_order) ? preset.prompt_order : [];
+        if (!rawBlocks.length && preset?.id) rawBlocks = await safePresetBlocksList(preset.id, userId);
+        const found = rawBlocks.find(b => String(b.id || b.identifier) === blockId);
+        if (found) {
+          const effectiveEnabled =
+            blockStates && Object.prototype.hasOwnProperty.call(blockStates, blockId)
+              ? Boolean(blockStates[blockId])
+              : found.enabled !== false;
+          spindle.sendToFrontend({
+            type: 'block_detail',
+            blockId,
+            name: String(found.name || found.id || 'Block'),
+            role: String(found.role || 'system'),
+            enabled: effectiveEnabled,
+            content: String(found.content || ''),
+          }, userId);
+        }
+        break;
+      }
+
+      case 'update_block_content': {
+        const { preset } = await getActivePresetWithStates(st.activeChatId, userId, st.hintPresetId);
+        if (!preset?.id || !payload.blockId) return;
+        const patch = {};
+        if (typeof payload.content === 'string') patch.content = payload.content;
+        if (typeof payload.enabled === 'boolean') patch.enabled = payload.enabled;
+
+        const updated = await safeBlockUpdate(preset.id, payload.blockId, patch, userId);
+        if (!updated) {
+          const nextOrder = (preset.prompt_order || []).map(b =>
+            String(b.id || b.identifier) === String(payload.blockId) ? { ...b, ...patch } : b
+          );
+          await safePresetUpdate(
+            preset.id,
+            {
+              expected_cache_revision: preset.cache_revision,
+              prompt_order: nextOrder,
+            },
+            userId
+          );
+        }
+        spindle.toast?.success?.('Preset block saved.', userId);
         await pushSnapshot(userId);
         break;
       }
