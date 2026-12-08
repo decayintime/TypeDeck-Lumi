@@ -56,6 +56,21 @@ const BUILTIN_LIGHT_BANS = [
   "smile didn't reach his eyes", "smile didn't reach her eyes", 'ghost of a smile',
 ];
 
+const BUILTIN_STRICT_BANS = [
+  ...BUILTIN_LIGHT_BANS,
+  'white knuckles', 'air thickened', 'silence stretched', 'jaw ticked', 'jaw clenched',
+  'something shifted inside', "it wasn't a question", 'growled', 'purred',
+  'eyes darkened', 'predatory', 'towering', 'claiming', 'ministrations',
+];
+
+const CSS_TEXT = `
+:root {
+  --tdl-text: var(--color-text-primary, var(--text-primary, #e2e8f0));
+  --tdl-muted: color-mix(in srgb, var(--tdl-text) 62%, transparent);
+  --tdl-accent: var(--color-accent, var(--accent-primary, #c4b5fd));
+  --tdl-bar-bg: var(--tdl-accent);
+  --tdl-bar-glow: var(--tdl-accent);
+  --tdl-base: var(--color-bg-secondary, var(--bg-secondary, #0d0f14));
   --tdl-dock: color-mix(in srgb, var(--tdl-base) 82%, transparent);
   --tdl-panel: color-mix(in srgb, var(--tdl-base) 92%, transparent);
   --tdl-card: color-mix(in srgb, var(--tdl-text) 5%, transparent);
@@ -79,21 +94,6 @@ const BUILTIN_LIGHT_BANS = [
   z-index: 35;
   box-sizing: border-box;
   contain: layout style;
-}
-
-#${RAIL_ID} {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  width: 100%;
-  max-width: 100%;
-  flex: 0 0 auto;
-  margin-bottom: 5px;
-  font-family: inherit;
-  color: var(--tdl-text);
-  z-index: 35;
-  box-sizing: border-box;
 }
 
 .tdl-zen-hairline {
@@ -903,11 +903,48 @@ export function setup(ctx) {
   let mountPollTimer = null;
   let rootEl = null;
   let localTelem = { startedAt: 0, firstTokenAt: 0, tokenCount: 0, ttftMs: null, tps: null };
+
+  if (!document.getElementById(STYLE_ID)) {
     const styleEl = document.createElement('style');
     styleEl.id = STYLE_ID;
     styleEl.textContent = CSS_TEXT;
     document.head.appendChild(styleEl);
     cleanupFns.push(() => styleEl.remove());
+  }
+
+  function closePop() {
+    activePop = null;
+    viewingCharFolder = null;
+    const pop = rootEl?.querySelector('#tdl-pop');
+    if (pop) {
+      pop.classList.remove('open');
+      pop.innerHTML = '';
+    }
+    renderRail();
+  }
+
+  function togglePop(name) {
+    if (activePop === name) {
+      closePop();
+      return;
+    }
+    activePop = name;
+    viewingCharFolder = null;
+    const pop = rootEl?.querySelector('#tdl-pop');
+    if (!pop) return;
+    pop.classList.add('open');
+
+    if (name === 'analyzer') renderAnalyzerPop(pop);
+    else if (name === 'preset') renderPresetPop(pop);
+    else if (name === 'nudge') renderNudgePop(pop);
+    else if (name === 'chars') {
+      renderCharsPop(pop);
+      syncHostCharacterFolders().then(() => {
+        if (activePop === 'chars' && !viewingCharFolder) renderCharsPop(pop);
+      });
+      ctx.sendToBackend({ type: 'list_characters' });
+    }
+    renderRail();
   }
 
   // === Extract Dominant Vibrant Color from Character Avatar ===
@@ -935,7 +972,6 @@ export function setup(ctx) {
             const min = Math.min(r, gr, b);
             const lum = (max + min) / 2;
             const sat = max === min ? 0 : (max - min) / (255 - Math.abs(2 * lum - 255));
-            // Favor bright, saturated accents (avoid near-black and washed-out white)
             if (lum < 45 || lum > 225) continue;
             const score = sat * 1.6 + (1 - Math.abs(lum - 145) / 145) * 0.6;
             if (score > bestScore) {
@@ -969,7 +1005,6 @@ export function setup(ctx) {
   }
 
   // === Sync Native Lumiverse Character Folders & Favorites ===
-  // Lumiverse GET /api/v1/settings returns { key, value, updated_at }[] rows!
   function parseMaybeJson(val) {
     if (typeof val !== 'string') return val;
     const t = val.trim();
@@ -1001,7 +1036,6 @@ export function setup(ctx) {
         }
       }
     } else if (typeof val === 'object') {
-      // Could be { folders: [...], assignments/map: { charId: folderId } }
       const folderIdToName = new Map();
       const nestedArr = val.folders || val.list || val.items;
       if (Array.isArray(nestedArr)) {
@@ -1017,7 +1051,6 @@ export function setup(ctx) {
             const resolved = folderIdToName.get(v) || v.trim();
             folderByCharId.set(String(k), resolved);
           } else if (Array.isArray(v)) {
-            // { "Folder Name": ["charId1", "charId2"] }
             for (const item of v) {
               if (typeof item === 'string' || typeof item === 'number') {
                 folderByCharId.set(String(item), k);
@@ -1079,7 +1112,6 @@ export function setup(ctx) {
       }
     };
 
-    // 1. Lumiverse Settings API: supports [{ key, value }], { data: [...] }, and flat { key: value }
     try {
       const res = await fetch('/api/v1/settings', { credentials: 'include' });
       if (res.ok) {
@@ -1090,13 +1122,16 @@ export function setup(ctx) {
             if (row && typeof row.key === 'string') scanKvEntry(row.key, row.value);
           }
         } else if (raw && typeof raw === 'object') {
-          const obj = raw.settings && typeof raw.settings === 'object' ? raw.settings : raw.data && typeof raw.data === 'object' ? raw.data : raw;
+          const obj = raw.settings && typeof raw.settings === 'object'
+            ? raw.settings
+            : raw.data && typeof raw.data === 'object'
+              ? raw.data
+              : raw;
           for (const [k, v] of Object.entries(obj)) scanKvEntry(k, v);
         }
       }
     } catch {}
 
-    // 2. Direct folder endpoints (if exposed by this Lumiverse build)
     const extraEndpoints = ['/api/v1/folders', '/api/v1/character-folders', '/api/v1/characters/folders', '/api/v1/collections'];
     for (const url of extraEndpoints) {
       try {
@@ -1113,7 +1148,6 @@ export function setup(ctx) {
       } catch {}
     }
 
-    // 3. Raw /api/v1/characters check (picks up folder_id / is_favorite / favorite if spindle.characters.list strips them)
     try {
       const res = await fetch('/api/v1/characters?limit=500', { credentials: 'include' });
       if (res.ok) {
@@ -1140,7 +1174,6 @@ export function setup(ctx) {
       }
     } catch {}
 
-    // 4. Frontend ctx.state & localStorage fallback
     try {
       const stateKeys = ['characters.folders', 'characterFolders', 'folders', 'characters.favorites', 'favoriteCharacters', 'favorites'];
       for (const sk of stateKeys) {
@@ -1283,7 +1316,6 @@ export function setup(ctx) {
         ctx.sendToBackend({ type: 'toggle_block', blockId, enabled: e.target.checked });
       });
 
-      // Request fresh live block content from preset so user can edit the exact template
       ctx.sendToBackend({ type: 'get_block_detail', blockId });
     }
   }
@@ -1625,7 +1657,6 @@ export function setup(ctx) {
     if (popTtl) popTtl.textContent = getTtlInfo().full;
   }
 
-  // Lightweight 1s tick — only updates the countdown text node without touching the rest of the DOM
   function updateTtlOnly() {
     if (!rootEl || !state) return;
     const cfg = state.config || {};
@@ -2976,6 +3007,33 @@ export function setup(ctx) {
       }
       renderRail();
     } else if (msg.type === 'warm_done') {
+      if (msg.ok && state && msg.lastActivityAt) {
+        state.lastActivityAt = msg.lastActivityAt;
+      }
+      renderRail();
+    } else if (msg.type === 'characters_list') {
+      charactersCache = Array.isArray(msg.characters) ? msg.characters : [];
+      applyHostMetaToChars();
+      const pop = rootEl?.querySelector('#tdl-pop');
+      if (pop && activePop === 'chars' && !viewingCharFolder) renderCharsPop(pop);
+    } else if (msg.type === 'char_chats_list') {
+      if (viewingCharFolder && viewingCharFolder.id === msg.characterId) {
+        viewingCharFolder.loading = false;
+        viewingCharFolder.chats = Array.isArray(msg.chats) ? msg.chats : [];
+        const pop = rootEl?.querySelector('#tdl-pop');
+        if (pop && activePop === 'chars') renderCharsPop(pop);
+      }
+    } else if (msg.type === 'favorite_updated') {
+      const target = charactersCache.find(c => c.id === msg.characterId);
+      if (target) target.isFavorite = Boolean(msg.isFavorite);
+      const pop = rootEl?.querySelector('#tdl-pop');
+      if (pop && activePop === 'chars' && !viewingCharFolder) renderCharsPop(pop);
+    } else if (msg.type === 'locate_preset_block') {
+      locateBlockInPresetDrawer(msg.blockId, msg.blockName);
+    }
+  });
+  if (typeof unsubBackend === 'function') cleanupFns.push(unsubBackend);
+
   // Frontend telemetry fallback (catches events even if backend worker doesn't receive userId on stream events)
   if (ctx.events?.on) {
     try {
@@ -3069,4 +3127,4 @@ export function teardown() {
   cleanupFns = [];
   document.getElementById(RAIL_ID)?.remove();
   document.getElementById(EXPAND_ID)?.remove();
-}
+        }
