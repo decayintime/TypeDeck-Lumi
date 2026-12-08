@@ -56,29 +56,29 @@ const BUILTIN_LIGHT_BANS = [
   "smile didn't reach his eyes", "smile didn't reach her eyes", 'ghost of a smile',
 ];
 
-const BUILTIN_STRICT_BANS = [
-  ...BUILTIN_LIGHT_BANS,
-  'white knuckles', 'air thickened', 'silence stretched', 'silence hung', 'jaw ticked', 'jaw clenched',
-  'something shifted inside', "it wasn't a question", 'growled', 'purred', 'husky whisper',
-  'hoarse whisper', 'eyes darkened', 'predatory', 'dangerously low', 'dangerously close',
-  'towering', 'claiming', 'ministrations',
-];
-
-const CSS_TEXT = `
-:root {
-  --tdl-base: var(--color-surface, var(--bg-primary, #0e1015));
-  --tdl-text: var(--color-text, var(--text-primary, #e5e7eb));
-  --tdl-muted: color-mix(in srgb, var(--tdl-text) 58%, transparent);
-  --tdl-accent: var(--color-accent, var(--accent-primary, #c4b5fd));
-  --tdl-bar-bg: var(--tdl-accent);
-  --tdl-bar-glow: var(--tdl-accent);
-  --tdl-dock: color-mix(in srgb, var(--tdl-base) 68%, transparent);
-  --tdl-panel: color-mix(in srgb, var(--tdl-base) 88%, transparent);
+  --tdl-dock: color-mix(in srgb, var(--tdl-base) 82%, transparent);
+  --tdl-panel: color-mix(in srgb, var(--tdl-base) 92%, transparent);
   --tdl-card: color-mix(in srgb, var(--tdl-text) 5%, transparent);
   --tdl-hover: color-mix(in srgb, var(--tdl-text) 11%, transparent);
   --tdl-border: color-mix(in srgb, var(--color-border, var(--border-color, #ffffff)) 18%, transparent);
   --tdl-border-soft: color-mix(in srgb, var(--tdl-text) 9%, transparent);
-  --tdl-blur: blur(14px) saturate(135%);
+  --tdl-blur: blur(6px);
+}
+
+#${RAIL_ID} {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  flex: 0 0 auto;
+  margin-bottom: 5px;
+  font-family: inherit;
+  color: var(--tdl-text);
+  z-index: 35;
+  box-sizing: border-box;
+  contain: layout style;
 }
 
 #${RAIL_ID} {
@@ -124,8 +124,6 @@ const CSS_TEXT = `
   padding: 5px 9px;
   border-radius: 9px;
   background: var(--tdl-dock);
-  backdrop-filter: var(--tdl-blur);
-  -webkit-backdrop-filter: var(--tdl-blur);
   border: 1px solid var(--tdl-border-soft);
   color: var(--tdl-text);
   cursor: pointer;
@@ -212,8 +210,6 @@ const CSS_TEXT = `
   padding: 3px 6px;
   border-radius: 10px;
   background: var(--tdl-dock);
-  backdrop-filter: var(--tdl-blur);
-  -webkit-backdrop-filter: var(--tdl-blur);
   border: 1px solid var(--tdl-border-soft);
   box-sizing: border-box;
   overflow-x: auto;
@@ -291,10 +287,11 @@ const CSS_TEXT = `
   backdrop-filter: var(--tdl-blur);
   -webkit-backdrop-filter: var(--tdl-blur);
   border: 1px solid var(--tdl-border);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
   overflow: hidden;
   flex-direction: column;
   box-sizing: border-box;
+  contain: layout style;
 }
 .tdl-popover.open { display: flex; }
 
@@ -895,17 +892,17 @@ export function setup(ctx) {
   let charTab = 'all'; // 'all' | 'favs'
   let viewingCharFolder = null; // { id, name, loading, chats }
   let charactersCache = [];
-  let hostCharMeta = { folderByCharId: new Map(), favIds: new Set() };
+  let hostCharMeta = { folderByCharId: new Map(), favIds: new Set(), debugKeys: [] };
   let charAvatarColorCache = new Map();
   let currentCharAccent = null;
   let activeInspectorBlockId = null;
   let draftTokens = 0;
   let draftTimer = null;
+  let draftUiTimer = null;
   let ttlTimer = null;
+  let mountPollTimer = null;
   let rootEl = null;
-  let observer = null;
-
-  if (!document.getElementById(STYLE_ID)) {
+  let localTelem = { startedAt: 0, firstTokenAt: 0, tokenCount: 0, ttftMs: null, tps: null };
     const styleEl = document.createElement('style');
     styleEl.id = STYLE_ID;
     styleEl.textContent = CSS_TEXT;
@@ -1052,55 +1049,116 @@ export function setup(ctx) {
   async function syncHostCharacterFolders() {
     const folderByCharId = new Map();
     const favIds = new Set();
+    const folderIdToName = new Map();
+    const debugKeys = [];
 
-    // 1. Lumiverse Settings API: GET /api/v1/settings -> [{ key, value, updated_at }, ...]
+    const scanKvEntry = (rawKey, rawVal) => {
+      const k = String(rawKey || '').toLowerCase();
+      const val = parseMaybeJson(rawVal);
+      if (!val) return;
+      const isOtherDomain = /preset|connection|model|world|lore|persona|regex|theme/.test(k);
+      if (isOtherDomain) return;
+
+      if (/fav|star|pin/.test(k)) {
+        debugKeys.push(rawKey);
+        ingestFavoritesData(val, favIds);
+      }
+      if (/folder|categor|group|collect/.test(k)) {
+        debugKeys.push(rawKey);
+        ingestFolderData(val, folderByCharId);
+      }
+      if (k.includes('char') && typeof val === 'object') {
+        if (val.favorites || val.favoriteIds || val.favorite_ids) {
+          debugKeys.push(`${rawKey}.favs`);
+          ingestFavoritesData(val.favorites || val.favoriteIds || val.favorite_ids, favIds);
+        }
+        if (val.folders || val.folderMap || val.characterFolders || val.groups) {
+          debugKeys.push(`${rawKey}.folders`);
+          ingestFolderData(val, folderByCharId);
+        }
+      }
+    };
+
+    // 1. Lumiverse Settings API: supports [{ key, value }], { data: [...] }, and flat { key: value }
     try {
       const res = await fetch('/api/v1/settings', { credentials: 'include' });
       if (res.ok) {
         const raw = await res.json();
-        const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
-        for (const row of rows) {
-          if (!row || typeof row.key !== 'string') continue;
-          const k = row.key.toLowerCase();
-          const val = parseMaybeJson(row.value);
-          if (k.includes('fav') && !k.includes('preset') && !k.includes('connection') && !k.includes('model')) {
-            ingestFavoritesData(val, favIds);
+        const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : null;
+        if (rows) {
+          for (const row of rows) {
+            if (row && typeof row.key === 'string') scanKvEntry(row.key, row.value);
           }
-          if (k.includes('folder') && !k.includes('preset') && !k.includes('connection') && !k.includes('world') && !k.includes('lore')) {
-            ingestFolderData(val, folderByCharId);
-          }
-          if (k.includes('character') && typeof val === 'object' && val) {
-            if (val.favorites || val.favoriteIds) ingestFavoritesData(val.favorites || val.favoriteIds, favIds);
-            if (val.folders || val.folderMap) ingestFolderData(val, folderByCharId);
-          }
+        } else if (raw && typeof raw === 'object') {
+          const obj = raw.settings && typeof raw.settings === 'object' ? raw.settings : raw.data && typeof raw.data === 'object' ? raw.data : raw;
+          for (const [k, v] of Object.entries(obj)) scanKvEntry(k, v);
         }
       }
     } catch {}
 
-    // 2. Direct folder endpoints fallback
-    const extraEndpoints = ['/api/v1/folders', '/api/v1/character-folders', '/api/v1/characters/folders'];
+    // 2. Direct folder endpoints (if exposed by this Lumiverse build)
+    const extraEndpoints = ['/api/v1/folders', '/api/v1/character-folders', '/api/v1/characters/folders', '/api/v1/collections'];
     for (const url of extraEndpoints) {
       try {
         const res = await fetch(url, { credentials: 'include' });
         if (!res.ok) continue;
         const json = await res.json();
-        ingestFolderData(Array.isArray(json) ? json : json?.data || json?.folders || json, folderByCharId);
+        const list = Array.isArray(json) ? json : json?.data || json?.folders || json?.collections || json;
+        if (Array.isArray(list)) {
+          for (const f of list) {
+            if (f?.id && (f.name || f.title)) folderIdToName.set(String(f.id), String(f.name || f.title).trim());
+          }
+        }
+        ingestFolderData(list, folderByCharId);
       } catch {}
     }
 
-    // 3. localStorage fallback
+    // 3. Raw /api/v1/characters check (picks up folder_id / is_favorite / favorite if spindle.characters.list strips them)
     try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i) || '';
-        const kl = k.toLowerCase();
-        if (!/folder|fav|char|lumi/.test(kl)) continue;
-        const val = parseMaybeJson(localStorage.getItem(k));
-        if (kl.includes('fav') && !kl.includes('preset') && !kl.includes('conn')) ingestFavoritesData(val, favIds);
-        if (kl.includes('folder') && !kl.includes('preset') && !kl.includes('conn')) ingestFolderData(val, folderByCharId);
+      const res = await fetch('/api/v1/characters?limit=500', { credentials: 'include' });
+      if (res.ok) {
+        const raw = await res.json();
+        const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : Array.isArray(raw?.characters) ? raw.characters : [];
+        for (const c of arr) {
+          if (!c || !c.id) continue;
+          const id = String(c.id);
+          if (c.is_favorite || c.isFavorite || c.favorite || c.favorited || c.extensions?.favorite) {
+            favIds.add(id);
+          }
+          const fid = c.folder_id || c.folderId || c.extensions?.folder_id || c.extensions?.folderId;
+          const fname =
+            c.folder_name ||
+            c.folderName ||
+            (typeof c.folder === 'string' ? c.folder : c.folder?.name) ||
+            (fid ? folderIdToName.get(String(fid)) : '') ||
+            c.category ||
+            c.extensions?.folder ||
+            c.extensions?.folder_name ||
+            '';
+          if (fname && String(fname).trim()) folderByCharId.set(id, String(fname).trim());
+        }
       }
     } catch {}
 
-    hostCharMeta = { folderByCharId, favIds };
+    // 4. Frontend ctx.state & localStorage fallback
+    try {
+      const stateKeys = ['characters.folders', 'characterFolders', 'folders', 'characters.favorites', 'favoriteCharacters', 'favorites'];
+      for (const sk of stateKeys) {
+        const v = ctx.state?.get?.(sk);
+        if (v) scanKvEntry(sk, v);
+      }
+    } catch {}
+
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || '';
+        if (/folder|fav|char|group|categor|star|lumi/i.test(k)) {
+          scanKvEntry(k, localStorage.getItem(k));
+        }
+      }
+    } catch {}
+
+    hostCharMeta = { folderByCharId, favIds, debugKeys: [...new Set(debugKeys)].slice(0, 8) };
     applyHostMetaToChars();
   }
 
@@ -1505,10 +1563,12 @@ export function setup(ctx) {
     }
 
     if (telemEl) {
-      const t = state?.telemetry;
+      const t = state?.telemetry || localTelem;
+      const ttft = t?.ttftMs != null ? t.ttftMs : localTelem.ttftMs;
+      const tps = t?.tps != null ? t.tps : localTelem.tps;
       const parts = [];
-      if (t?.ttftMs != null) parts.push(`${(t.ttftMs / 1000).toFixed(1)}s`);
-      if (t?.tps != null) parts.push(`${t.tps} t/s`);
+      if (ttft != null) parts.push(`${(ttft / 1000).toFixed(1)}s`);
+      if (tps != null) parts.push(`${tps} t/s`);
       telemEl.textContent = parts.join(' · ');
     }
 
@@ -1565,54 +1625,40 @@ export function setup(ctx) {
     if (popTtl) popTtl.textContent = getTtlInfo().full;
   }
 
-  function closePop() {
-    activePop = null;
-    viewingCharFolder = null;
-    const pop = rootEl?.querySelector('#tdl-pop');
-    if (pop) {
-      pop.classList.remove('open');
-      pop.innerHTML = '';
+  // Lightweight 1s tick — only updates the countdown text node without touching the rest of the DOM
+  function updateTtlOnly() {
+    if (!rootEl || !state) return;
+    const cfg = state.config || {};
+    if (cfg.zenMode || cfg.cacheWarmerEnabled === false || !state.lastActivityAt) return;
+    const ttl = getTtlInfo();
+    const warmLbl = rootEl.querySelector('#tdl-warm-lbl');
+    const warmBtn = rootEl.querySelector('#tdl-warm-btn');
+    if (warmLbl && warmLbl.textContent !== ttl.short) warmLbl.textContent = ttl.short;
+    if (warmBtn) {
+      const nextCls = `tdl-icon-btn ${ttl.cls}`;
+      if (warmBtn.className !== nextCls) warmBtn.className = nextCls;
     }
-    renderRail();
+    const popTtl = rootEl.querySelector('#tdl-pop-ttl');
+    if (popTtl && popTtl.textContent !== ttl.full) popTtl.textContent = ttl.full;
   }
 
-  function togglePop(name) {
-    if (activePop === name) {
-      closePop();
-      return;
-    }
-    activePop = name;
-    viewingCharFolder = null;
-    const pop = rootEl?.querySelector('#tdl-pop');
-    if (!pop) return;
-    pop.classList.add('open');
-    renderRail();
+  function updateDraftBarOnly() {
+    if (!rootEl) return;
+    const max = Math.max(1, Number(state?.breakdown?.max || state?.sampler?.max_context || 32768));
+    const used = Math.max(0, Number(state?.breakdown?.totalUsed || 0));
+    const usedPct = Math.min(100, (used / max) * 100);
+    const draftPct = Math.min(100 - usedPct, (draftTokens / max) * 100);
+    const totalPctInt = Math.min(100, Math.round(usedPct));
 
-    if (name === 'analyzer') {
-      renderAnalyzerPop(pop);
-      ctx.sendToBackend({
-        type: 'get_state',
-        chatId: getActiveChatId(),
-        activePresetId: getActivePresetIdHint(),
-        connectionId: getActiveConnectionIdHint(),
-      });
-    } else if (name === 'preset') {
-      renderPresetPop(pop);
-      ctx.sendToBackend({
-        type: 'get_state',
-        chatId: getActiveChatId(),
-        activePresetId: getActivePresetIdHint(),
-        connectionId: getActiveConnectionIdHint(),
-      });
-    } else if (name === 'nudge') {
-      renderNudgePop(pop);
-    } else if (name === 'chars') {
-      renderCharsPop(pop);
-      syncHostCharacterFolders().then(() => {
-        const p = rootEl?.querySelector('#tdl-pop');
-        if (p && activePop === 'chars' && !viewingCharFolder) renderCharsPop(p);
-      });
-      ctx.sendToBackend({ type: 'list_characters' });
+    const draftFillEl = rootEl.querySelector('#tdl-draft-fill');
+    const zenFillEl = rootEl.querySelector('#tdl-zen-fill');
+    const labelEl = rootEl.querySelector('#tdl-ctx-label');
+    if (draftFillEl) draftFillEl.style.width = `${draftPct.toFixed(1)}%`;
+    if (zenFillEl) zenFillEl.style.width = `${Math.min(100, usedPct + draftPct).toFixed(1)}%`;
+    if (labelEl) {
+      const prefix = state?.breakdown?.isExact ? '' : '~';
+      const deltaHtml = draftTokens > 0 ? ` <span class="tdl-draft-delta">+${fmtTok(draftTokens)}</span>` : '';
+      labelEl.innerHTML = `${prefix}${fmtTok(used)}${deltaHtml} / ${fmtTok(max)} (${totalPctInt}%)`;
     }
   }
 
@@ -1777,6 +1823,7 @@ export function setup(ctx) {
               <div>ConnId: ${esc(dbg.connId || 'none')}</div>
               <div>MaxCtx: ${esc(bd.max)} via ${esc(dbg.ctxHit || 'fallback')}</div>
               <div>HostFolders: ${hostCharMeta.folderByCharId.size} mapped · HostFavs: ${hostCharMeta.favIds.size}</div>
+              ${hostCharMeta.debugKeys?.length ? `<div>Keys: ${esc(hostCharMeta.debugKeys.join(', '))}</div>` : ''}
             </div>
           </div>
         ` : ''}
@@ -2580,7 +2627,7 @@ export function setup(ctx) {
 
     const cardHtml = (c) => `
       <div class="tdl-char-card" data-cid="${esc(c.id)}">
-        <img class="tdl-char-avatar" src="${esc(c.avatarUrl)}" alt="" onerror="this.style.visibility='hidden'">
+        <img class="tdl-char-avatar" loading="lazy" decoding="async" src="${esc(c.avatarUrl)}" alt="" onerror="this.style.visibility='hidden'">
         <div style="min-width:0;flex:1;">
           <div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</div>
           <div style="font-size:10.5px;color:var(--tdl-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc((c.tags || []).slice(0, 3).join(' · ') || c.creator || 'Character')}</div>
@@ -2869,11 +2916,12 @@ export function setup(ctx) {
     if (!ta || e.target !== ta) return;
     const text = ta.value || '';
     draftTokens = text.trim() ? Math.ceil(text.length / 3.8) : 0;
-    renderRail();
+    clearTimeout(draftUiTimer);
+    draftUiTimer = setTimeout(updateDraftBarOnly, 110);
     clearTimeout(draftTimer);
     draftTimer = setTimeout(() => {
       ctx.sendToBackend({ type: 'count_draft', text });
-    }, 320);
+    }, 450);
   };
 
   const onDocClick = (e) => {
@@ -2920,34 +2968,55 @@ export function setup(ctx) {
       renderRail();
     } else if (msg.type === 'draft_tokens') {
       draftTokens = Number(msg.tokens || 0);
+      updateDraftBarOnly();
+    } else if (msg.type === 'telemetry_update') {
+      if (state) {
+        state.telemetry = msg.telemetry || state.telemetry;
+        if (msg.lastActivityAt) state.lastActivityAt = msg.lastActivityAt;
+      }
       renderRail();
     } else if (msg.type === 'warm_done') {
-      if (state && msg.lastActivityAt) state.lastActivityAt = msg.lastActivityAt;
-      renderRail();
-    } else if (msg.type === 'characters_list') {
-      charactersCache = msg.characters || [];
-      applyHostMetaToChars();
-      const pop = rootEl?.querySelector('#tdl-pop');
-      if (pop && activePop === 'chars' && !viewingCharFolder) renderCharsPop(pop);
-    } else if (msg.type === 'char_chats_list') {
-      if (viewingCharFolder && viewingCharFolder.id === msg.characterId) {
-        viewingCharFolder.loading = false;
-        viewingCharFolder.chats = msg.chats || [];
-        const pop = rootEl?.querySelector('#tdl-pop');
-        if (pop && activePop === 'chars') renderCharsPop(pop);
-      }
-    } else if (msg.type === 'favorite_updated') {
-      const target = charactersCache.find(c => c.id === msg.characterId);
-      if (target) target.isFavorite = Boolean(msg.isFavorite);
-    } else if (msg.type === 'locate_preset_block') {
-      locateBlockInPresetDrawer(msg.blockId, msg.blockName);
-    }
-  });
-  cleanupFns.push(unsubBackend);
+  // Frontend telemetry fallback (catches events even if backend worker doesn't receive userId on stream events)
+  if (ctx.events?.on) {
+    try {
+      const u1 = ctx.events.on('GENERATION_STARTED', () => {
+        localTelem.startedAt = Date.now();
+        localTelem.firstTokenAt = 0;
+        localTelem.tokenCount = 0;
+      });
+      const u2 = ctx.events.on('STREAM_TOKEN_RECEIVED', () => {
+        if (!localTelem.startedAt) localTelem.startedAt = Date.now();
+        if (!localTelem.firstTokenAt) {
+          localTelem.firstTokenAt = Date.now();
+          localTelem.ttftMs = Math.max(1, localTelem.firstTokenAt - localTelem.startedAt);
+          const telemEl = rootEl?.querySelector('#tdl-telem');
+          if (telemEl) telemEl.textContent = `${(localTelem.ttftMs / 1000).toFixed(1)}s`;
+        }
+        localTelem.tokenCount += 1;
+      });
+      const u3 = ctx.events.on('GENERATION_ENDED', () => {
+        const now = Date.now();
+        if (!localTelem.firstTokenAt && localTelem.startedAt) {
+          localTelem.ttftMs = Math.max(1, now - localTelem.startedAt);
+        }
+        const genStart = localTelem.firstTokenAt || localTelem.startedAt || now;
+        const sec = Math.max(0.05, (now - genStart) / 1000);
+        if (localTelem.tokenCount > 0) {
+          localTelem.tps = Math.round((localTelem.tokenCount / sec) * 10) / 10;
+        }
+        if (state) state.lastActivityAt = now;
+        renderRail();
+      });
+      if (typeof u1 === 'function') cleanupFns.push(u1);
+      if (typeof u2 === 'function') cleanupFns.push(u2);
+      if (typeof u3 === 'function') cleanupFns.push(u3);
+    } catch {}
+  }
 
+  // Lightweight route / mount watcher (replaces heavy document.body MutationObserver for mobile performance)
   let lastChatId = getActiveChatId();
   let lastPresetId = getActivePresetIdHint();
-  observer = new MutationObserver(() => {
+  const checkRouteAndMount = () => {
     ensureMounted();
     const currChatId = getActiveChatId();
     const currPresetId = getActivePresetIdHint();
@@ -2971,13 +3040,14 @@ export function setup(ctx) {
         connectionId: getActiveConnectionIdHint(),
       });
     }
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
-  cleanupFns.push(() => observer.disconnect());
+  };
 
-  ttlTimer = setInterval(() => {
-    if (rootEl && state) renderRail();
-  }, 1000);
+  window.addEventListener('popstate', checkRouteAndMount);
+  cleanupFns.push(() => window.removeEventListener('popstate', checkRouteAndMount));
+  mountPollTimer = setInterval(checkRouteAndMount, 1500);
+  cleanupFns.push(() => clearInterval(mountPollTimer));
+
+  ttlTimer = setInterval(updateTtlOnly, 1000);
   cleanupFns.push(() => clearInterval(ttlTimer));
 
   ensureMounted();
@@ -2999,4 +3069,4 @@ export function teardown() {
   cleanupFns = [];
   document.getElementById(RAIL_ID)?.remove();
   document.getElementById(EXPAND_ID)?.remove();
-  }
+}
